@@ -18,8 +18,8 @@ KOTLINC="$TOOLS/kotlinc/bin/kotlinc"
 KOTLIN_STDLIB="$TOOLS/kotlinc/lib/kotlin-stdlib.jar"
 
 PACKAGE="com.balloonstat.aftercast"
-VERSION_CODE=1
-VERSION_NAME="0.1-step1"
+VERSION_CODE=2
+VERSION_NAME="0.1-step1b"
 OUTPUT="aftercast-step1.apk"
 
 WORK=build/manual

@@ -39,7 +39,7 @@ fun iconButton(
     return frame
 }
 
-/** 小さめのアイコンボタン（エピソード行の操作など）。 */
+/** エピソード行の操作ボタン（52dpのタップ範囲に28dpのアイコン、押しやすさ重視で大きめ）。 */
 fun smallIconButton(
     context: Context,
     palette: Palette,
@@ -48,7 +48,7 @@ fun smallIconButton(
     contentDescription: String,
     onClick: () -> Unit
 ): FrameLayout {
-    val size = palette.dp(context, 44)
+    val size = palette.dp(context, 52)
     val frame = FrameLayout(context).apply {
         layoutParams = LinearLayout.LayoutParams(size, size)
         isClickable = true
@@ -60,7 +60,7 @@ fun smallIconButton(
         setImageResource(iconRes)
         imageTintList = ColorStateList.valueOf(tint)
     }
-    val iconSize = palette.dp(context, 22)
+    val iconSize = palette.dp(context, 28)
     frame.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
     return frame
 }

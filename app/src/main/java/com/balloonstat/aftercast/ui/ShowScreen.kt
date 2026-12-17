@@ -344,9 +344,9 @@ private fun showEpisodeRow(
         gravity = Gravity.CENTER_HORIZONTAL
     }
     val playButton = FrameLayout(context).apply {
-        val size = palette.dp(context, 44)
+        val size = palette.dp(context, 52)
         layoutParams = LinearLayout.LayoutParams(size, size)
-        background = roundedBorder(palette.bg, palette.border, 22, context, palette)
+        background = roundedBorder(palette.bg, palette.border, 26, context, palette)
         isClickable = true
         isFocusable = true
         contentDescription = "${episode.title}を${if (playingThis) "一時停止" else "再生"}"
@@ -359,7 +359,7 @@ private fun showEpisodeRow(
         setImageResource(if (playingThis) R.drawable.ic_pause else R.drawable.ic_play)
         imageTintList = android.content.res.ColorStateList.valueOf(palette.blue)
     }
-    val playIconSize = palette.dp(context, 22)
+    val playIconSize = palette.dp(context, 28)
     playButton.addView(
         playIcon,
         FrameLayout.LayoutParams(playIconSize, playIconSize, Gravity.CENTER)
