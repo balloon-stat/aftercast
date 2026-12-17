@@ -197,10 +197,10 @@ fun playPill(
     val pill = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = roundedBorder(palette.bg, palette.border, 25, context, palette)
+        background = roundedBorder(palette.bg, palette.border, 22, context, palette)
         setPadding(
-            palette.dp(context, 18), palette.dp(context, 12),
-            palette.dp(context, 20), palette.dp(context, 12)
+            palette.dp(context, 15), palette.dp(context, 11),
+            palette.dp(context, 17), palette.dp(context, 11)
         )
         isClickable = true
         isFocusable = true
@@ -214,7 +214,7 @@ fun playPill(
         setImageResource(if (playingThis) R.drawable.ic_pause else R.drawable.ic_play)
         imageTintList = android.content.res.ColorStateList.valueOf(palette.blue)
         layoutParams = LinearLayout.LayoutParams(
-            palette.dp(context, 26), palette.dp(context, 26)
+            palette.dp(context, 22), palette.dp(context, 22)
         )
     }
     pill.addView(icon)
@@ -222,8 +222,8 @@ fun playPill(
         episode.playState == PlayState.IN_PROGRESS -> "残り${episode.remainingMin}分"
         else -> "${episode.durationMin}分"
     }
-    val labelView = textView(context, palette, label, 16f, palette.blue, medium = true)
-    labelView.setPadding(palette.dp(context, 8), 0, 0, 0)
+    val labelView = textView(context, palette, label, 14f, palette.blue, medium = true)
+    labelView.setPadding(palette.dp(context, 7), 0, 0, 0)
     pill.addView(labelView)
     return pill
 }
