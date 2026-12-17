@@ -14,8 +14,10 @@ import com.balloonstat.aftercast.R
  * 再生画面。大きなアートワーク、シークバー、再生速度、
  * 10秒戻る／再生・一時停止／30秒進む、スリープタイマー、
  * キュー・保存・共有・詳細、エピソードの説明。
+ * ライブラリのファイルでは、フォルダ名とファイル名を表示し、
+ * 下段の道具は「キュー」だけにする（保存・共有・詳細はエピソード用）。
  * この画面ではミニプレイヤーと下部タブを隠す（MainActivity側）。
- * 実際のストリーミング再生に連動する。
+ * 実際の再生に連動する。
  */
 fun playerScreen(context: Context, palette: Palette, controller: Controller): View {
     val state = controller.state
@@ -266,7 +268,7 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     controls.addView(rightControls)
     content.addView(controls)
 
-    // 下段の道具：キュー、保存、共有、詳細
+    // 下段の道具：キュー、保存、共有、詳細（ライブラリではキューのみ）
     val tools = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         layoutParams = LinearLayout.LayoutParams(
@@ -275,21 +277,27 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         ).apply { topMargin = palette.dp(context, 26) }
     }
     // キューは待ち一覧シートを開く。他は今後の段階のためトーストのまま。
-    val toolItems: List<Triple<Int, String, () -> Unit>> = listOf(
-        Triple(R.drawable.ic_queue, "キュー") {
-            state.queueSheetOpen = true
-            controller.refresh()
-        },
-        Triple(R.drawable.ic_download, "保存") {
-            controller.toast("ダウンロードは今後の段階で用意します")
-        },
-        Triple(R.drawable.ic_share, "共有") {
-            controller.toast("共有は今後の段階で用意します")
-        },
-        Triple(R.drawable.ic_info, "詳細") {
-            controller.toast("詳細は今後の段階で用意します")
+    val queueTool = Triple(R.drawable.ic_queue, "キュー") {
+        state.queueSheetOpen = true
+        controller.refresh()
+    }
+    val toolItems: List<Triple<Int, String, () -> Unit>> =
+        if (state.source == Source.LIBRARY) {
+            listOf(queueTool)
+        } else {
+            listOf(
+                queueTool,
+                Triple(R.drawable.ic_download, "保存") {
+                    controller.toast("ダウンロードは今後の段階で用意します")
+                },
+                Triple(R.drawable.ic_share, "共有") {
+                    controller.toast("共有は今後の段階で用意します")
+                },
+                Triple(R.drawable.ic_info, "詳細") {
+                    controller.toast("詳細は今後の段階で用意します")
+                }
+            )
         }
-    )
     toolItems.forEach { (iconRes, label, action) ->
         val tool = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -326,10 +334,15 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         ).apply { topMargin = palette.dp(context, 26) }
     }
     descriptionBlock.addView(
-        textView(context, palette, "エピソードの説明", 16f, palette.text, bold = true)
+        textView(
+            context, palette,
+            if (state.source == Source.LIBRARY) "ファイルについて" else "エピソードの説明",
+            16f, palette.text, bold = true
+        )
     )
     val descriptionText = if (state.source == Source.LIBRARY) {
-        "端末内のMP3ファイルです。ポッドキャストの待ちがないときに再生します。"
+        "ライブラリのファイルです。ポッドキャストの待ちがないときに、" +
+            "フォルダの上から順に再生します。"
     } else {
         state.currentEpisode?.description?.ifBlank { "説明はありません。" }
             ?: "説明はありません。"

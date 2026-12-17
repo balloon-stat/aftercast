@@ -4,7 +4,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-/** 番組ごとの優先順位。ライブラリのMP3は常に一番下（この列挙には含めない）。 */
+/** 番組ごとの優先順位。ライブラリのファイルは常に一番下（この列挙には含めない）。 */
 enum class Priority(val label: String) {
     HIGHEST("最優先"),
     NORMAL("通常"),
@@ -96,10 +96,13 @@ fun dayLabelOf(millis: Long): String =
 fun monthLabelOf(millis: Long): String =
     if (millis <= 0L) "" else "${calendarOf(millis).get(Calendar.MONTH) + 1}月"
 
-/** ライブラリのMP3ファイル（第4段階でフォルダから読む。今は仮データ）。 */
-data class LocalFile(
+/**
+ * ライブラリの音声ファイル（選んだフォルダ直下のMP3・m4a）。
+ * uri は Storage Access Framework のドキュメントURI（文字列で保持する）。
+ */
+data class LibraryFile(
     val name: String,
-    val durationSec: Int,
+    val uri: String,
 )
 
 /** フィード取得結果（購読前の候補表示と保存に使う）。 */

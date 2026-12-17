@@ -21,7 +21,8 @@ data class QueueItem(
  * 対象は購読中番組の、キューに入っていて再生済みでないエピソード。
  * 優先順位の高い順（最優先→通常→低め）、同じ優先順位の中では
  * キューに入れた順（queueSeq昇順）。公開日時は順序に使わない。
- * ライブラリのMP3は一番下だが、第4段階のためここには含めない。
+ * ライブラリのファイルは一番下で、待ちが無くなったときに再生する
+ * （その判定は library/LibraryPolicy.kt）。
  */
 fun waitingQueue(episodes: List<Episode>, shows: List<Show>): List<QueueItem> {
     val showsById = shows.associateBy { it.id }

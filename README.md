@@ -2,13 +2,13 @@
 
 優先度つきキューを持つAndroid用ポッドキャストプレイヤー。
 ポッドキャストのエピソードを優先順位の高い順に再生し、
-聞くエピソードがないときは端末内の音楽（MP3）を再生します。
+聞くエピソードがないときは端末内の音楽（MP3・m4a）を再生します。
 
 以前の Google Podcasts のような、シンプルで見通しのよい画面を目指しています。
 
 ## 現在の状態
 
-第3段階「優先度つきキューと状態」です（実機確認待ち）。RSSのURLで購読して保存し、
+第4段階「ライブラリのMP3・m4a」です（実機確認待ち）。RSSのURLで購読して保存し、
 ホームと番組詳細に実データのエピソード一覧を表示します。
 ストリーミング再生、10秒戻る／30秒進む、シーク、再生速度、
 再生位置の保存と再開ができます。
@@ -24,7 +24,10 @@
 番組詳細のエピソードは最初20件までで、「もっと見る」で50件ずつ追加表示します。
 番組詳細でエピソードの行を押すと、説明文の全文や再生ボタンを持つ
 詳細モーダルが下に出ます。
-ライブラリはまだ仮データです。
+ライブラリはフォルダを選ぶと、その直下のMP3とm4aをファイル名順に表示します。
+ポッドキャストの待ちがなくなると停止位置から上から順にループ再生し、
+ライブラリ再生中に新着が来たら今のファイルの終了後に切り替えます。
+一時停止中に新着が来た場合は、再開時に新着を先に再生してから停止位置に戻ります。
 
 - 画面デザインと仕様：`design/README.md`
 - 開発予定：`PLAN.md`
@@ -39,7 +42,7 @@
 ./build.sh
 ```
 
-`aftercast-step3.apk` がプロジェクト直下に出力されます。
+`aftercast-step4.apk` がプロジェクト直下に出力されます。
 署名鍵 `aftercast.keystore` はプロジェクト直下に置きますが、Gitには入れません
 （同じ鍵で上書きインストールするため）。
 
@@ -48,8 +51,9 @@
 - `app/src/main/java/com/balloonstat/aftercast/MainActivity.kt`：画面切り替えの本体
 - `app/src/main/java/com/balloonstat/aftercast/model/`：番組・エピソードなどの型
 - `app/src/main/java/com/balloonstat/aftercast/data/`：RSS取得・解析、SQLite保存、アートワークのキャッシュ
-- `app/src/main/java/com/balloonstat/aftercast/player/`：ストリーミング再生（MediaPlayer）
+- `app/src/main/java/com/balloonstat/aftercast/player/`：エピソードとライブラリファイルの再生（MediaPlayer）
 - `app/src/main/java/com/balloonstat/aftercast/queue/`：優先度つきキューの順序と新規エピソードの扱いの判定
+- `app/src/main/java/com/balloonstat/aftercast/library/`：ライブラリのフォルダ読み取りと、次に再生するものの判定
 - `app/src/main/java/com/balloonstat/aftercast/ui/`：各画面と共通部品
 - `app/src/main/res/`：アイコン、テーマ、文字列
 - `design/`：画面デザイン案（HTML試作）

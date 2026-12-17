@@ -1,12 +1,17 @@
 package com.balloonstat.aftercast.player
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.net.Uri
 import com.balloonstat.aftercast.model.Episode
+import com.balloonstat.aftercast.model.LibraryFile
 
 /**
- * エピソードのストリーミング再生（MediaPlayer）。
+ * 音声の再生（MediaPlayer）。
+ * ポッドキャストのエピソード（ストリーミング）と、ライブラリのファイル
+ * （選んだフォルダ直下のMP3・m4a）の両方を、同じ仕組みで再生する。
  * バックグラウンド再生・通知・Bluetooth操作は第5段階のため、ここでは扱わない。
  * 画面を離れても、アプリのプロセスが生きている間は再生が続く。
  */
@@ -15,10 +20,14 @@ class PlayerController {
     interface Listener {
         /** 再生／一時停止／読み込み中などの状態が変わったとき。 */
         fun onPlayerStateChanged()
-        /** 最後まで再生し終えたとき。 */
+        /** エピソードを最後まで再生し終えたとき。 */
         fun onPlayerCompleted(episode: Episode)
-        /** 再生に失敗したとき。 */
+        /** エピソードの再生に失敗したとき。 */
         fun onPlayerError(episode: Episode, message: String)
+        /** ライブラリのファイルを最後まで再生し終えたとき。 */
+        fun onLibraryCompleted(file: LibraryFile) {}
+        /** ライブラリのファイルの再生に失敗したとき。 */
+        fun onLibraryError(file: LibraryFile, message: String) {}
     }
 
     var listener: Listener? = null
@@ -27,6 +36,8 @@ class PlayerController {
 
     var currentEpisode: Episode? = null
         private set
+    var currentLibraryFile: LibraryFile? = null
+        private set
     var isPlaying: Boolean = false
         private set
     var isBuffering: Boolean = false
@@ -34,8 +45,12 @@ class PlayerController {
     var speed: Float = 1.0f
         private set
 
-    // 準備完了前に受けた開始位置（秒）
+    // ライブラリのファイルを読み直すとき（準備に失敗した後の再開など）に使う
+    private var libraryContext: Context? = null
+
+    // 準備完了前に受けた開始位置（秒）と、長さの見込み（秒）
     private var pendingSeekSec: Int = 0
+    private var durationHintSec: Int = 0
     private var prepared: Boolean = false
 
     val positionSec: Int
@@ -48,18 +63,48 @@ class PlayerController {
     val durationSec: Int
         get() = try {
             val duration = if (prepared) player?.duration ?: -1 else -1
-            if (duration > 0) duration / 1000 else currentEpisode?.durationSec ?: 0
+            if (duration > 0) duration / 1000 else durationHintSec
         } catch (e: IllegalStateException) {
-            currentEpisode?.durationSec ?: 0
+            durationHintSec
         }
 
     fun isCurrent(episode: Episode): Boolean = currentEpisode?.id == episode.id
 
+    fun isCurrentLibrary(file: LibraryFile): Boolean =
+        currentLibraryFile?.uri == file.uri
+
     /** エピソードを最初から、または保存された位置から再生する。 */
     fun play(episode: Episode, startPositionSec: Int) {
-        releasePlayer()
         currentEpisode = episode
+        currentLibraryFile = null
+        start(startPositionSec, episode.durationSec) { mediaPlayer ->
+            mediaPlayer.setDataSource(episode.audioUrl)
+        }
+    }
+
+    /** ライブラリのファイルを最初から、または保存された位置から再生する。 */
+    fun playLibrary(
+        context: Context,
+        file: LibraryFile,
+        startPositionSec: Int,
+        durationHintSec: Int = 0
+    ) {
+        libraryContext = context.applicationContext
+        currentEpisode = null
+        currentLibraryFile = file
+        start(startPositionSec, durationHintSec) { mediaPlayer ->
+            mediaPlayer.setDataSource(context, Uri.parse(file.uri))
+        }
+    }
+
+    private fun start(
+        startPositionSec: Int,
+        durationHint: Int,
+        setSource: (MediaPlayer) -> Unit
+    ) {
+        releasePlayer()
         pendingSeekSec = maxOf(0, startPositionSec)
+        durationHintSec = maxOf(0, durationHint)
         prepared = false
         isPlaying = true
         isBuffering = true
@@ -73,7 +118,7 @@ class PlayerController {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            mediaPlayer.setDataSource(episode.audioUrl)
+            setSource(mediaPlayer)
             mediaPlayer.setOnPreparedListener { mp ->
                 if (player !== mp) return@setOnPreparedListener
                 prepared = true
@@ -102,8 +147,12 @@ class PlayerController {
                 if (player !== mp) return@setOnCompletionListener
                 isPlaying = false
                 isBuffering = false
-                val finished = currentEpisode
-                if (finished != null) listener?.onPlayerCompleted(finished)
+                val finishedEpisode = currentEpisode
+                val finishedFile = currentLibraryFile
+                when {
+                    finishedEpisode != null -> listener?.onPlayerCompleted(finishedEpisode)
+                    finishedFile != null -> listener?.onLibraryCompleted(finishedFile)
+                }
                 listener?.onPlayerStateChanged()
             }
             mediaPlayer.setOnErrorListener { mp, _, _ ->
@@ -111,10 +160,7 @@ class PlayerController {
                     isPlaying = false
                     isBuffering = false
                     prepared = false
-                    val failed = currentEpisode
-                    if (failed != null) {
-                        listener?.onPlayerError(failed, "再生できませんでした（接続を確認してください）")
-                    }
+                    notifyError()
                     listener?.onPlayerStateChanged()
                 }
                 true
@@ -123,9 +169,22 @@ class PlayerController {
         } catch (e: Exception) {
             isPlaying = false
             isBuffering = false
-            listener?.onPlayerError(episode, "再生できませんでした（音声URLを確認してください）")
+            notifyError()
         }
         listener?.onPlayerStateChanged()
+    }
+
+    private fun notifyError() {
+        val failedEpisode = currentEpisode
+        val failedFile = currentLibraryFile
+        when {
+            failedEpisode != null -> listener?.onPlayerError(
+                failedEpisode, "再生できませんでした（接続を確認してください）"
+            )
+            failedFile != null -> listener?.onLibraryError(
+                failedFile, "再生できませんでした（ファイルを確認してください）"
+            )
+        }
     }
 
     fun pause() {
@@ -140,20 +199,31 @@ class PlayerController {
     }
 
     fun resume() {
-        val episode = currentEpisode ?: return
+        if (currentEpisode == null && currentLibraryFile == null) return
         if (player == null || !prepared && !isBuffering) {
             // 準備に失敗した後などは、保存位置から読み直す
-            play(episode, pendingSeekSec)
+            restartFromPending()
             return
         }
         isPlaying = true
         try {
             if (prepared) player?.start()
         } catch (e: IllegalStateException) {
-            play(episode, pendingSeekSec)
+            restartFromPending()
             return
         }
         listener?.onPlayerStateChanged()
+    }
+
+    private fun restartFromPending() {
+        val episode = currentEpisode
+        val file = currentLibraryFile
+        val context = libraryContext
+        when {
+            episode != null -> play(episode, pendingSeekSec)
+            file != null && context != null ->
+                playLibrary(context, file, pendingSeekSec, durationHintSec)
+        }
     }
 
     fun toggle() {
@@ -191,7 +261,7 @@ class PlayerController {
         }
     }
 
-    /** 再生を止めて解放する（ライブラリの仮再生に切り替えるときなど）。 */
+    /** 再生を止めて解放する（アプリを閉じるとき、フォルダを変えるときなど）。 */
     fun stop() {
         releasePlayer()
         isPlaying = false

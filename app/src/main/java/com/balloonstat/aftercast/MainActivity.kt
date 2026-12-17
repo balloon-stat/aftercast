@@ -1,6 +1,7 @@
 package com.balloonstat.aftercast
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,12 +29,14 @@ import com.balloonstat.aftercast.ui.showScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
 
 /**
- * aftercast 第3段階：優先度つきキューと状態。
+ * aftercast 第4段階：ライブラリのMP3・m4a。
  *
  * RSSのURLで購読して保存し、ホームと番組詳細に実データのエピソード一覧を表示、
  * ストリーミング再生と再生位置の保存・再開を行う。
  * 待ちは番組の優先順位（最優先／通常／低め）の高い順、同じ中ではキューに入れた順に再生し、
  * 最後まで聞いたら待ちの先頭へ自動で進む。待ち一覧は再生画面の「キュー」で見る。
+ * ライブラリは選んだフォルダ直下のMP3・m4aを一番下の優先順位で再生し、
+ * 待ちがなくなったら停止位置から上から順にループ再生する。
  * バックグラウンド再生・通知・Bluetooth操作は第5段階。
  * 画面を離れても、アプリのプロセスが生きている間は再生が続く。
  *
@@ -358,6 +361,10 @@ class MainActivity : Activity(), Controller {
     }
 
     override fun showTab(tab: Tab) {
+        if (tab == Tab.LIBRARY) {
+            // フォルダ内のファイルの増減を反映する（ポーリングはしない）
+            state.refreshLibraryFiles()
+        }
         state.tab = tab
         state.screen = Screen.TAB
         state.addSheetOpen = false
@@ -371,7 +378,7 @@ class MainActivity : Activity(), Controller {
         state.currentShow = show
         state.screen = Screen.SHOW
         state.detailEpisodeId = null
-        // 番組詳細を開き直したら、エピソード表示は最初の50件に戻す
+        // 番組詳細を開き直したら、エピソード表示は最初の20件に戻す
         state.resetShowVisibleCount()
         refreshNow()
     }
@@ -381,6 +388,43 @@ class MainActivity : Activity(), Controller {
         state.screen = Screen.PLAYER
         state.detailEpisodeId = null
         refreshNow()
+    }
+
+    /**
+     * ライブラリのフォルダ選択（Android標準のフォルダ選択）。
+     * 選んだフォルダへの読み取り許可を保持し、再起動後も読めるようにする。
+     */
+    override fun pickLibraryFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_LIBRARY_FOLDER)
+        } catch (e: Exception) {
+            toast("フォルダ選択を開けませんでした")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_LIBRARY_FOLDER) return
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (e: SecurityException) {
+            // 許可を保持できなくても、今回の選択分は読める場合があるため続ける
+        }
+        state.setLibraryFolder(uri)
+        refresh()
     }
 
     override fun goBack() {
@@ -399,6 +443,7 @@ class MainActivity : Activity(), Controller {
                 refreshNow()
             }
             state.screen == Screen.PLAYER || state.screen == Screen.SHOW -> {
+                if (returnTab == Tab.LIBRARY) state.refreshLibraryFiles()
                 state.tab = returnTab
                 state.screen = Screen.TAB
                 refreshNow()
@@ -417,6 +462,7 @@ class MainActivity : Activity(), Controller {
     }
 
     companion object {
+        private const val REQUEST_LIBRARY_FOLDER = 4001
         private var sharedState: AppState? = null
         private var startupRefreshDone: Boolean = false
     }
