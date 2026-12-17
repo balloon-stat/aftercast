@@ -90,8 +90,8 @@ private fun libraryRow(
         isClickable = true
         contentDescription = fileName
         setOnClickListener {
+            // 画面更新は状態変化通知（AppState.toggleLibraryFile）で行われる
             state.toggleLibraryFile(index)
-            controller.refresh()
         }
     }
 
@@ -165,8 +165,8 @@ private fun libraryRow(
         isFocusable = true
         contentDescription = "$fileName を${if (playingThis) "一時停止" else "再生"}"
         setOnClickListener {
+            // 画面更新は状態変化通知（AppState.toggleLibraryFile）で行われる
             state.toggleLibraryFile(index)
-            controller.refresh()
         }
     }
     val icon = ImageView(context).apply {

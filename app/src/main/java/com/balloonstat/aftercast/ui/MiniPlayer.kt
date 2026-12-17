@@ -75,8 +75,8 @@ fun miniPlayer(context: Context, palette: Palette, controller: Controller): View
         isFocusable = true
         contentDescription = if (state.isPlaying) "一時停止" else "再生"
         setOnClickListener {
+            // 画面更新は再生側の状態変化通知で行われる
             state.togglePlayPause()
-            controller.refresh()
         }
     }
     val icon = ImageView(context).apply {

@@ -5,7 +5,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.Toast
 import com.balloonstat.aftercast.model.Show
@@ -16,18 +18,22 @@ import com.balloonstat.aftercast.ui.Screen
 import com.balloonstat.aftercast.ui.Tab
 import com.balloonstat.aftercast.ui.addShowSheet
 import com.balloonstat.aftercast.ui.bottomNav
+import com.balloonstat.aftercast.ui.episodeSheet
 import com.balloonstat.aftercast.ui.homeScreen
 import com.balloonstat.aftercast.ui.libraryScreen
 import com.balloonstat.aftercast.ui.miniPlayer
 import com.balloonstat.aftercast.ui.playerScreen
+import com.balloonstat.aftercast.ui.queueSheet
 import com.balloonstat.aftercast.ui.showScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
 
 /**
- * aftercast 第2段階：購読と再生。
+ * aftercast 第3段階：優先度つきキューと状態。
  *
  * RSSのURLで購読して保存し、ホームと番組詳細に実データのエピソード一覧を表示、
  * ストリーミング再生と再生位置の保存・再開を行う。
+ * 待ちは番組の優先順位（最優先／通常／低め）の高い順、同じ中ではキューに入れた順に再生し、
+ * 最後まで聞いたら待ちの先頭へ自動で進む。待ち一覧は再生画面の「キュー」で見る。
  * バックグラウンド再生・通知・Bluetooth操作は第5段階。
  * 画面を離れても、アプリのプロセスが生きている間は再生が続く。
  *
@@ -48,7 +54,37 @@ class MainActivity : Activity(), Controller {
     // 番組詳細・再生画面から戻る先のタブ
     private var returnTab: Tab = Tab.HOME
 
+    // 現在表示している画面の識別子。同じ画面の再描画ではスクロール位置を保ち、
+    // 画面遷移（タブ切替、番組詳細を開く等）では先頭から表示する。
+    private var contentKey: String? = null
+
+    // キューシートが開いたまま再描画されるときにスクロール位置を保つための目印
+    private var queueSheetShown: Boolean = false
+
+    // 詳細モーダルが同じエピソードで開いたまま再描画されるときに
+    // 説明文のスクロール位置を保つための目印（表示中のエピソードid）
+    private var detailSheetShownId: String? = null
+
+    // 再描画後のScrollViewへ戻す予定のスクロール位置（レイアウト完了で適用する）。
+    // 読み込み中→再生開始のように、レイアウトが済む前に次の再描画が来ると、
+    // 新しいScrollViewのscrollYはまだ0のため、実位置だけを読むと元の位置を
+    // 失ってしまう。復元が済むまではこの予定値を優先して引き継ぐ。
+    private var pendingContentScrollY: Int? = null
+    private var pendingQueueScrollY: Int? = null
+    private var pendingDetailScrollY: Int? = null
+
     private val handler = Handler(Looper.getMainLooper())
+
+    // 画面更新の集約。更新要求（再生側の状態変化通知、ボタン側の明示更新など）は
+    // すべてrefresh()に集まるので、ここで次フレームへ遅延させて1回にまとめる。
+    // 同じ処理の流れの中で複数回要求されても、画面の作り直しは1回だけになる。
+    // 遅延といっても現在の処理が終わった直後（次の描画の前）に実行されるため、
+    // 表示の遅れは生じず、状態変更がすべて済んだ最新の内容で描き直せる。
+    private var refreshPending: Boolean = false
+    private val refreshRunnable = Runnable {
+        refreshPending = false
+        if (!isFinishing && !isDestroyed) render()
+    }
 
     // 再生位置の定期保存（5秒ごと。ポーリングではなく保存だけ）
     private val saveTicker = object : Runnable {
@@ -102,7 +138,7 @@ class MainActivity : Activity(), Controller {
 
         state.onChanged = { if (!isFinishing) refresh() }
         state.onToast = { message -> toast(message) }
-        refresh()
+        refreshNow()
 
         // 起動時に購読フィードを一度だけ更新する（ポーリングはしない）
         if (!startupRefreshDone) {
@@ -119,6 +155,8 @@ class MainActivity : Activity(), Controller {
 
     override fun onDestroy() {
         handler.removeCallbacks(saveTicker)
+        handler.removeCallbacks(refreshRunnable)
+        refreshPending = false
         if (isFinishing) {
             // アプリを閉じるときは位置を保存して止める
             state.saveCurrentPosition()
@@ -129,22 +167,56 @@ class MainActivity : Activity(), Controller {
         super.onDestroy()
     }
 
+    /**
+     * 画面更新の要求。短時間に複数回来ても、実際の作り直しは1回にまとめる。
+     * すでに予約済みなら追加の要求は捨てる（予約済みの実行が最新の状態で描くため、
+     * 表示が古いまま残ることはない）。
+     */
     override fun refresh() {
+        if (refreshPending) return
+        refreshPending = true
+        handler.post(refreshRunnable)
+    }
+
+    /** 予約済みの更新を取り消して、今すぐ描き直す（画面遷移と起動時）。 */
+    private fun refreshNow() {
+        handler.removeCallbacks(refreshRunnable)
+        refreshPending = false
+        render()
+    }
+
+    /** 画面の作り直し本体。更新要求はrefresh()で集約されてからここに来る。 */
+    private fun render() {
+        // 番組詳細で表示する番組を先に決める（無ければホームに戻す）
+        val show = if (state.screen == Screen.SHOW) {
+            (state.currentShow ?: state.shows.firstOrNull()).also {
+                if (it == null) state.screen = Screen.TAB
+            }
+        } else {
+            null
+        }
+        val key = when (state.screen) {
+            Screen.TAB -> "tab:${state.tab}"
+            Screen.SHOW -> "show:${show?.id}"
+            Screen.PLAYER -> "player"
+        }
+        // 同じ画面の再描画（ボタン操作、再生状態の変化、フィード更新後の更新等）では、
+        // 更新前のスクロール位置を覚えておいて同じ位置に戻す。
+        // 直前の再描画の復元がまだ済んでいない場合は、その予定値を引き継ぐ
+        // （新しいScrollViewのscrollYはレイアウト前で0のため）。
+        val savedScrollY = if (key == contentKey) {
+            pendingContentScrollY ?: findScrollView(contentHolder)?.scrollY ?: 0
+        } else {
+            pendingContentScrollY = null
+            0
+        }
         val content: View = when (state.screen) {
             Screen.TAB -> when (state.tab) {
                 Tab.HOME -> homeScreen(this, palette, this)
                 Tab.SUBSCRIBE -> subscribeScreen(this, palette, this)
                 Tab.LIBRARY -> libraryScreen(this, palette, this)
             }
-            Screen.SHOW -> {
-                val show = state.currentShow ?: state.shows.firstOrNull()
-                if (show == null) {
-                    state.screen = Screen.TAB
-                    homeScreen(this, palette, this)
-                } else {
-                    showScreen(this, palette, this, show)
-                }
-            }
+            Screen.SHOW -> showScreen(this, palette, this, show!!)
             Screen.PLAYER -> playerScreen(this, palette, this)
         }
         contentHolder.removeAllViews()
@@ -155,6 +227,16 @@ class MainActivity : Activity(), Controller {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        contentKey = key
+        val contentScroll = findScrollView(content)
+        if (savedScrollY > 0 && contentScroll != null) {
+            pendingContentScrollY = savedScrollY
+            restoreScroll(contentScroll, savedScrollY) {
+                if (pendingContentScrollY == savedScrollY) pendingContentScrollY = null
+            }
+        } else {
+            pendingContentScrollY = null
+        }
 
         // 再生画面ではミニプレイヤーと下部タブを隠す。
         // 聞くものが何も無いときはミニプレイヤー自体を出さない。
@@ -171,49 +253,155 @@ class MainActivity : Activity(), Controller {
             navHolder.addView(bottomNav(this, palette, this))
         }
 
-        // 追加シートは開いている間、入力内容を保つため描き直さない
-        val sheetOpen = state.addSheetOpen
+        // 追加シートは開いている間、入力内容を保つため描き直さない。
+        // キューシートと詳細モーダルは入力が無いので、状態に合わせて描き直す。
+        // 詳細モーダルは番組詳細の上に重ねるだけなので、開閉の前後で
+        // 番組詳細は同じ画面の再描画となり、スクロール位置が保たれる。
         val sheetShown = sheetHolder.visibility == View.VISIBLE && sheetHolder.childCount > 0
-        if (sheetOpen && !sheetShown) {
-            sheetHolder.visibility = View.VISIBLE
-            sheetHolder.removeAllViews()
-            sheetHolder.addView(addShowSheet(this, palette, this))
-        } else if (!sheetOpen) {
-            sheetHolder.visibility = View.GONE
-            sheetHolder.removeAllViews()
+        when {
+            state.queueSheetOpen -> {
+                // 開いたままの再描画（キューから外す、再生状態の変化等）では
+                // スクロール位置を保つ。復元待ちの予定値があればそれを引き継ぐ。
+                val savedSheetScrollY = if (queueSheetShown) {
+                    pendingQueueScrollY ?: findScrollView(sheetHolder)?.scrollY ?: 0
+                } else {
+                    pendingQueueScrollY = null
+                    0
+                }
+                sheetHolder.visibility = View.VISIBLE
+                sheetHolder.removeAllViews()
+                val sheet = queueSheet(this, palette, this)
+                sheetHolder.addView(sheet)
+                val sheetScroll = findScrollView(sheet)
+                if (savedSheetScrollY > 0 && sheetScroll != null) {
+                    pendingQueueScrollY = savedSheetScrollY
+                    restoreScroll(sheetScroll, savedSheetScrollY) {
+                        if (pendingQueueScrollY == savedSheetScrollY) {
+                            pendingQueueScrollY = null
+                        }
+                    }
+                } else {
+                    pendingQueueScrollY = null
+                }
+            }
+            state.detailEpisodeId != null -> {
+                // 同じエピソードのままの再描画（モーダル内のボタン操作、
+                // 再生状態の変化等）では説明文のスクロール位置を保つ。
+                // 開いた直後は先頭から。復元待ちの予定値があれば引き継ぐ。
+                val savedSheetScrollY = if (detailSheetShownId == state.detailEpisodeId) {
+                    pendingDetailScrollY ?: findScrollView(sheetHolder)?.scrollY ?: 0
+                } else {
+                    pendingDetailScrollY = null
+                    0
+                }
+                sheetHolder.visibility = View.VISIBLE
+                sheetHolder.removeAllViews()
+                val sheet = episodeSheet(this, palette, this)
+                sheetHolder.addView(sheet)
+                val sheetScroll = findScrollView(sheet)
+                if (savedSheetScrollY > 0 && sheetScroll != null) {
+                    pendingDetailScrollY = savedSheetScrollY
+                    restoreScroll(sheetScroll, savedSheetScrollY) {
+                        if (pendingDetailScrollY == savedSheetScrollY) {
+                            pendingDetailScrollY = null
+                        }
+                    }
+                } else {
+                    pendingDetailScrollY = null
+                }
+            }
+            state.addSheetOpen && !sheetShown -> {
+                sheetHolder.visibility = View.VISIBLE
+                sheetHolder.removeAllViews()
+                sheetHolder.addView(addShowSheet(this, palette, this))
+            }
+            !state.addSheetOpen -> {
+                sheetHolder.visibility = View.GONE
+                sheetHolder.removeAllViews()
+            }
         }
+        queueSheetShown = state.queueSheetOpen
+        detailSheetShownId = state.detailEpisodeId
+        // 閉じたシートの復元予定は残さない（次に開いたときは先頭から）
+        if (!state.queueSheetOpen) pendingQueueScrollY = null
+        if (state.detailEpisodeId == null) pendingDetailScrollY = null
+    }
+
+    /** 画面の中の最初のScrollViewを探す（一覧のある画面は1つだけ持つ）。 */
+    private fun findScrollView(view: View): ScrollView? {
+        if (view is ScrollView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findScrollView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * 再描画後のScrollViewを元の位置に戻す。
+     * レイアウト前はscrollToが範囲外として0に丸められるため、
+     * 最初のレイアウトが終わった時点で戻す（描画前に効くのでちらつかない）。
+     * 内容が短くなっていればScrollView側で末尾に収まる。
+     */
+    private fun restoreScroll(scroll: ScrollView, y: Int, onRestored: () -> Unit) {
+        scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+            ) {
+                scroll.removeOnLayoutChangeListener(this)
+                scroll.scrollTo(0, y)
+                onRestored()
+            }
+        })
     }
 
     override fun showTab(tab: Tab) {
         state.tab = tab
         state.screen = Screen.TAB
         state.addSheetOpen = false
-        refresh()
+        state.queueSheetOpen = false
+        state.detailEpisodeId = null
+        refreshNow()
     }
 
     override fun openShow(show: Show) {
         returnTab = state.tab
         state.currentShow = show
         state.screen = Screen.SHOW
-        refresh()
+        state.detailEpisodeId = null
+        // 番組詳細を開き直したら、エピソード表示は最初の50件に戻す
+        state.resetShowVisibleCount()
+        refreshNow()
     }
 
     override fun openPlayer() {
         if (state.screen == Screen.TAB) returnTab = state.tab
         state.screen = Screen.PLAYER
-        refresh()
+        state.detailEpisodeId = null
+        refreshNow()
     }
 
     override fun goBack() {
         when {
+            state.detailEpisodeId != null -> {
+                // モーダルを閉じるだけ。番組詳細のスクロール位置は保たれる
+                state.detailEpisodeId = null
+                refreshNow()
+            }
+            state.queueSheetOpen -> {
+                state.queueSheetOpen = false
+                refreshNow()
+            }
             state.addSheetOpen -> {
                 state.addSheetOpen = false
-                refresh()
+                refreshNow()
             }
             state.screen == Screen.PLAYER || state.screen == Screen.SHOW -> {
                 state.tab = returnTab
                 state.screen = Screen.TAB
-                refresh()
+                refreshNow()
             }
             else -> finish()
         }

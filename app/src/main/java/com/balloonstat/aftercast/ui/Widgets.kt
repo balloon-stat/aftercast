@@ -48,7 +48,7 @@ fun smallIconButton(
     tint: Int,
     contentDescription: String,
     leftMarginDp: Int = 0,
-    onClick: () -> Unit
+    onClick: (View) -> Unit
 ): FrameLayout {
     val size = palette.dp(context, 52)
     val frame = FrameLayout(context).apply {
@@ -58,7 +58,7 @@ fun smallIconButton(
         isClickable = true
         isFocusable = true
         this.contentDescription = contentDescription
-        setOnClickListener { onClick() }
+        setOnClickListener { onClick(this) }
     }
     val icon = ImageView(context).apply {
         setImageResource(iconRes)
@@ -72,11 +72,14 @@ fun smallIconButton(
 /**
  * タブ画面共通のヘッダー。左にタブ名、右にメニューアイコン。
  * 検索欄・キャストアイコン・中央のアプリ名・アカウントアイコンは置かない。
+ * onBack があるときはタイトルの左に戻るボタンを置く
+ * （ホームの絞り込み中に、解除してホームへ戻るため）。
  */
 fun tabHeader(
     context: Context,
     palette: Palette,
     title: String,
+    onBack: (() -> Unit)? = null,
     onMenu: (View) -> Unit
 ): LinearLayout {
     val header = LinearLayout(context).apply {
@@ -87,7 +90,20 @@ fun tabHeader(
             LinearLayout.LayoutParams.MATCH_PARENT,
             palette.dp(context, 60)
         )
-        setPadding(palette.dp(context, 20), 0, palette.dp(context, 8), 0)
+        setPadding(
+            palette.dp(context, if (onBack != null) 8 else 20), 0,
+            palette.dp(context, 8), 0
+        )
+    }
+    if (onBack != null) {
+        header.addView(
+            iconButton(
+                context, palette,
+                com.balloonstat.aftercast.R.drawable.ic_arrow_back,
+                palette.text,
+                "ホームに戻る"
+            ) { onBack() }
+        )
     }
     val titleView = textView(context, palette, title, 22f, palette.text, bold = true)
     header.addView(
@@ -107,6 +123,19 @@ fun tabHeader(
 }
 
 /**
+ * ポップアップメニューの1項目。
+ * checked の項目には左にチェックを付ける（オン／オフの切り替え用）。
+ * label が null の項目は区切り線になる。
+ */
+data class MenuItem(
+    val label: String?,
+    val checked: Boolean = false,
+    /** オン／オフ切り替え項目（チェック欄を確保して文字位置を揃える）。 */
+    val checkable: Boolean = false,
+    val action: () -> Unit = {},
+)
+
+/**
  * メニューボタンの下に出る小さなメニュー。
  * 項目を選んだときだけ処理を行う（押しただけで実行しない）。
  */
@@ -114,6 +143,15 @@ fun showPopupMenu(
     anchor: View,
     palette: Palette,
     items: List<Pair<String, () -> Unit>>
+) {
+    showCheckablePopupMenu(anchor, palette, items.map { (label, action) -> MenuItem(label, action = action) })
+}
+
+/** チェックや区切り線のあるメニュー（ホームの絞り込みなど）。 */
+fun showCheckablePopupMenu(
+    anchor: View,
+    palette: Palette,
+    items: List<MenuItem>
 ) {
     val context = anchor.context
     val content = LinearLayout(context).apply {
@@ -130,20 +168,51 @@ fun showPopupMenu(
         isOutsideTouchable = true
         elevation = palette.dp(context, 8).toFloat()
     }
-    items.forEach { (label, action) ->
-        val item = textView(context, palette, label, 16f, palette.text).apply {
+    val hasCheckColumn = items.any { it.checkable }
+    items.forEach { menuItem ->
+        if (menuItem.label == null) {
+            // 区切り線
+            content.addView(View(context).apply {
+                setBackgroundColor(palette.border)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    maxOf(1, palette.dp(context, 1) / 2)
+                ).apply {
+                    topMargin = palette.dp(context, 6)
+                    bottomMargin = palette.dp(context, 6)
+                }
+            })
+            return@forEach
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(
-                palette.dp(context, 20), palette.dp(context, 14),
+                palette.dp(context, 16), palette.dp(context, 14),
                 palette.dp(context, 32), palette.dp(context, 14)
             )
             isClickable = true
             isFocusable = true
+            contentDescription = menuItem.label +
+                if (menuItem.checked) "（オン）" else ""
             setOnClickListener {
                 popup.dismiss()
-                action()
+                menuItem.action()
             }
         }
-        content.addView(item)
+        if (hasCheckColumn) {
+            val check = textView(
+                context, palette,
+                if (menuItem.checked) "✓" else "",
+                16f, palette.blue, bold = true
+            ).apply { gravity = Gravity.CENTER }
+            row.addView(
+                check,
+                LinearLayout.LayoutParams(palette.dp(context, 28), LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+        }
+        row.addView(textView(context, palette, menuItem.label, 16f, palette.text))
+        content.addView(row)
     }
     popup.showAsDropDown(anchor, 0, 0, Gravity.END)
 }

@@ -9,14 +9,26 @@ import com.balloonstat.aftercast.model.ParsedFeed
 import com.balloonstat.aftercast.model.PlayState
 import com.balloonstat.aftercast.model.Priority
 import com.balloonstat.aftercast.model.Show
+import com.balloonstat.aftercast.home.HomeFilter
+import com.balloonstat.aftercast.queue.FeedSaveMode
+import com.balloonstat.aftercast.queue.feedSaveMode
+import com.balloonstat.aftercast.queue.newEpisodeState
 
 /**
  * 購読番組とエピソードの保存（SQLite）。
  * フィード再取得時は番組・エピソードの情報だけを更新し、
- * 再生位置・再生状態・キュー／ダウンロードの見た目・優先順位・購読状態は残す。
+ * 再生位置・再生状態・キュー／ダウンロード／新着・優先順位・購読状態は残す。
+ * 新しく見つかったエピソードの扱い（初回購読では待ちに入れず、
+ * 購読中の更新は新着として待ちに入れる）は queue/QueuePolicy.kt の判定に従う。
  */
+/** フィード保存の結果（場面の区別と、新着として待ちに入れた件数）。 */
+data class SaveFeedResult(
+    val mode: FeedSaveMode,
+    val newQueuedCount: Int,
+)
+
 class Database(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "aftercast.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "aftercast.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -52,7 +64,9 @@ class Database(context: Context) :
                 position_sec INTEGER NOT NULL DEFAULT 0,
                 play_state TEXT NOT NULL DEFAULT 'UNPLAYED',
                 in_queue INTEGER NOT NULL DEFAULT 0,
-                downloaded INTEGER NOT NULL DEFAULT 0
+                downloaded INTEGER NOT NULL DEFAULT 0,
+                is_new INTEGER NOT NULL DEFAULT 0,
+                queue_seq INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -61,8 +75,54 @@ class Database(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // まだ版は1だけ。今後の段階で必要になったらここで移行する。
+        // 版1→2（第3段階）：新着フラグを追加する。
+        // 既存の購読・再生位置・状態はそのまま残し、新着は無し（0）から始める。
+        if (oldVersion < 2) {
+            db.execSQL(
+                "ALTER TABLE episodes ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0"
+            )
+        }
+        // 版2→3（第3段階修正）：キューに入れた順の連番を追加する。
+        // 既にキューに入っている分には、移行時点の並び
+        // （優先順位の高い順、同じ中では公開日時の古い順）を保つよう
+        // 1から順に割り当てる。購読・位置・状態・キュー入りはそのまま残す。
+        if (oldVersion < 3) {
+            db.execSQL(
+                "ALTER TABLE episodes ADD COLUMN queue_seq INTEGER NOT NULL DEFAULT 0"
+            )
+            val ids = mutableListOf<String>()
+            db.rawQuery(
+                """
+                SELECT e.id FROM episodes e
+                JOIN shows s ON s.id = e.show_id
+                WHERE e.in_queue = 1
+                ORDER BY CASE s.priority
+                             WHEN 'HIGHEST' THEN 0
+                             WHEN 'LOW' THEN 2
+                             ELSE 1
+                         END,
+                         e.published_at ASC, e.id ASC
+                """.trimIndent(),
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) ids.add(cursor.getString(0))
+            }
+            ids.forEachIndexed { index, id ->
+                db.update(
+                    "episodes",
+                    ContentValues().apply { put("queue_seq", (index + 1).toLong()) },
+                    "id = ?", arrayOf(id)
+                )
+            }
+        }
     }
+
+    /** 次にキューへ入れるものへ割り当てる連番（既存の最大値+1）。 */
+    private fun nextQueueSeq(db: SQLiteDatabase): Long =
+        db.rawQuery("SELECT COALESCE(MAX(queue_seq), 0) FROM episodes", null)
+            .use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) + 1 else 1L
+            }
 
     // ---- 読み込み ----
 
@@ -93,28 +153,74 @@ class Database(context: Context) :
         return shows
     }
 
-    /** ホーム用：購読中番組のエピソードを新しい順に。 */
-    fun loadHomeEpisodes(limit: Int = 50): List<Episode> =
-        queryEpisodes(
+    /**
+     * ホーム用：購読中番組のエピソードを表示する。
+     * 絞り込み（home/HomeFilter.kt）があるときは、絞り込んだ結果に対して
+     * 上限が効くよう、WHEREで絞ってからLIMITする。
+     * 並びは「キュー」のときだけキューの順番（優先順位の高い順、同じ中では
+     * キューに入れた順）で、他は新しい順。HomeFilter.sorted と一致させる。
+     */
+    fun loadHomeEpisodes(filter: HomeFilter? = null, limit: Int = 50): List<Episode> {
+        val condition = when (filter) {
+            null -> ""
+            // 新着：再生済みでも再生途中でもないもの（未再生のみ）
+            HomeFilter.NEW_EPISODES -> " AND e.play_state = 'UNPLAYED'"
+            HomeFilter.DOWNLOADED -> " AND e.downloaded = 1"
+            HomeFilter.QUEUED -> " AND e.in_queue = 1"
+        }
+        val order = if (filter == HomeFilter.QUEUED) {
+            """
+            CASE s.priority
+                WHEN 'HIGHEST' THEN 0
+                WHEN 'LOW' THEN 2
+                ELSE 1
+            END, e.queue_seq ASC, e.id ASC
+            """.trimIndent()
+        } else {
+            "e.published_at DESC, e.id ASC"
+        }
+        return queryEpisodes(
             """
             SELECT e.* FROM episodes e
             JOIN shows s ON s.id = e.show_id
-            WHERE s.subscribed = 1
-            ORDER BY e.published_at DESC
+            WHERE s.subscribed = 1$condition
+            ORDER BY $order
             LIMIT ?
             """.trimIndent(),
             arrayOf(limit.toString())
         )
+    }
 
-    /** 番組詳細用：その番組のエピソードを新しい順に。 */
-    fun loadEpisodesOf(showId: String, limit: Int = 200): List<Episode> =
+    /**
+     * 番組詳細用：その番組のエピソードを新しい順に。
+     * 表示は最初20件で「もっと見る」で50件ずつ増やす（保存自体は全件）。
+     */
+    fun loadEpisodesOf(showId: String, limit: Int = 20): List<Episode> =
         queryEpisodes(
             "SELECT * FROM episodes WHERE show_id = ? ORDER BY published_at DESC LIMIT ?",
             arrayOf(showId, limit.toString())
         )
 
+    /** 番組詳細用：その番組のエピソード総数（「もっと見る」の残り件数表示用）。 */
+    fun countEpisodesOf(showId: String): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM episodes WHERE show_id = ?",
+            arrayOf(showId)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
     fun loadEpisode(id: String): Episode? =
         queryEpisodes("SELECT * FROM episodes WHERE id = ?", arrayOf(id)).firstOrNull()
+
+    /** 待ちの候補（購読中番組の、キュー入りで再生済みでないエピソード）。順序付けは QueuePolicy。 */
+    fun loadQueueCandidates(): List<Episode> =
+        queryEpisodes(
+            """
+            SELECT e.* FROM episodes e
+            JOIN shows s ON s.id = e.show_id
+            WHERE s.subscribed = 1 AND e.in_queue = 1 AND e.play_state != 'PLAYED'
+            """.trimIndent(),
+            emptyArray()
+        )
 
     private fun queryEpisodes(sql: String, args: Array<String>): List<Episode> {
         val episodes = mutableListOf<Episode>()
@@ -136,6 +242,8 @@ class Database(context: Context) :
                             .getOrDefault(PlayState.UNPLAYED),
                         inQueue = cursor.getInt(11) != 0,
                         downloaded = cursor.getInt(12) != 0,
+                        isNew = cursor.getInt(13) != 0,
+                        queueSeq = cursor.getLong(14),
                     )
                 )
             }
@@ -148,10 +256,15 @@ class Database(context: Context) :
     /**
      * フィードの内容を保存する。新規購読のときは subscribed=true で入れる。
      * 既存の番組では優先順位と購読状態を、既存エピソードでは
-     * 再生位置・再生状態・キュー／ダウンロードをそのまま残す。
+     * 再生位置・再生状態・キュー／ダウンロード／新着をそのまま残す。
+     * 新しく見つかったエピソードは場面に応じて扱う（QueuePolicy参照）：
+     * 初回購読では待ちに入れず、購読中の更新は新着として待ちに入れ、
+     * 再購読時は既存状態を変えず新規分も待ちに入れない。
      */
-    fun saveFeed(feed: ParsedFeed, subscribe: Boolean) {
+    fun saveFeed(feed: ParsedFeed, subscribe: Boolean): SaveFeedResult {
         val db = writableDatabase
+        lateinit var mode: FeedSaveMode
+        var newQueuedCount: Int
         db.beginTransaction()
         try {
             val show = feed.show
@@ -161,6 +274,7 @@ class Database(context: Context) :
             ).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) to cursor.getInt(1) else null
             }
+            mode = feedSaveMode(existing?.second?.let { it != 0 }, subscribe)
             val showValues = ContentValues().apply {
                 put("id", show.id)
                 put("feed_url", show.feedUrl)
@@ -186,19 +300,42 @@ class Database(context: Context) :
                 "shows", null, showValues, SQLiteDatabase.CONFLICT_REPLACE
             )
 
-            for (episode in feed.episodes) {
-                val old = db.query(
+            // 既存エピソードの状態を先に読み、新着として待ちに入る分には
+            // 公開日時の古い順に連番を割り当てる（新着同士は時系列で聞けるように）。
+            val oldById = feed.episodes.associate { episode ->
+                episode.id to db.query(
                     "episodes",
-                    arrayOf("position_sec", "play_state", "in_queue", "downloaded", "duration_sec"),
+                    arrayOf(
+                        "position_sec", "play_state", "in_queue",
+                        "downloaded", "duration_sec", "is_new", "queue_seq"
+                    ),
                     "id = ?", arrayOf(episode.id), null, null, null
                 ).use { cursor ->
                     if (cursor.moveToFirst()) {
-                        listOf(
+                        listOf<Any>(
                             cursor.getInt(0), cursor.getString(1),
-                            cursor.getInt(2), cursor.getInt(3), cursor.getInt(4)
+                            cursor.getInt(2), cursor.getInt(3),
+                            cursor.getInt(4), cursor.getInt(5),
+                            cursor.getLong(6)
                         )
                     } else null
                 }
+            }
+            val newQueued = if (newEpisodeState(mode).inQueue) {
+                feed.episodes
+                    .filter { oldById[it.id] == null }
+                    .sortedWith(compareBy({ it.publishedAt }, { it.id }))
+            } else emptyList()
+            var seq = nextQueueSeq(db)
+            val seqById = newQueued.associate { it.id to seq++ }
+            newQueuedCount = newQueued.size
+
+            for (episode in feed.episodes) {
+                val old = oldById[episode.id]
+                // 新規エピソードだけ、場面に応じた初期状態にする
+                val initial = if (old == null) {
+                    newEpisodeState(mode)
+                } else null
                 val values = ContentValues().apply {
                     put("id", episode.id)
                     put("show_id", episode.showId)
@@ -216,8 +353,19 @@ class Database(context: Context) :
                     )
                     put("position_sec", (old?.get(0) as? Int) ?: episode.positionSec)
                     put("play_state", (old?.get(1) as? String) ?: episode.playState.name)
-                    put("in_queue", (old?.get(2) as? Int) ?: if (episode.inQueue) 1 else 0)
+                    put(
+                        "in_queue",
+                        (old?.get(2) as? Int)
+                            ?: if (initial?.inQueue == true) 1 else 0
+                    )
                     put("downloaded", (old?.get(3) as? Int) ?: if (episode.downloaded) 1 else 0)
+                    put(
+                        "is_new",
+                        (old?.get(5) as? Int)
+                            ?: if (initial?.isNew == true) 1 else 0
+                    )
+                    // 既存分は連番をそのまま残し、新着で待ちに入る分は割り当てた連番
+                    put("queue_seq", (old?.get(6) as? Long) ?: seqById[episode.id] ?: 0L)
                 }
                 db.insertWithOnConflict(
                     "episodes", null, values, SQLiteDatabase.CONFLICT_REPLACE
@@ -227,6 +375,7 @@ class Database(context: Context) :
         } finally {
             db.endTransaction()
         }
+        return SaveFeedResult(mode, newQueuedCount)
     }
 
     fun setSubscribed(showId: String, subscribed: Boolean) {
@@ -237,12 +386,34 @@ class Database(context: Context) :
         )
     }
 
+    /**
+     * 番組の優先順位を設定する。
+     * 「最優先」は1つの番組だけに付けられるため、設定するときは
+     * 前に最優先だった他の番組をすべて「通常」に戻す。
+     * 既存データで複数付いている場合も、この時点で1つに収まる
+     * （起動時などに勝手には変えない）。
+     */
     fun setPriority(showId: String, priority: Priority) {
-        writableDatabase.update(
-            "shows",
-            ContentValues().apply { put("priority", priority.name) },
-            "id = ?", arrayOf(showId)
-        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (priority == Priority.HIGHEST) {
+                db.update(
+                    "shows",
+                    ContentValues().apply { put("priority", Priority.NORMAL.name) },
+                    "priority = ? AND id != ?",
+                    arrayOf(Priority.HIGHEST.name, showId)
+                )
+            }
+            db.update(
+                "shows",
+                ContentValues().apply { put("priority", priority.name) },
+                "id = ?", arrayOf(showId)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /** 再生位置と再生状態を保存する。長さが分かったときはそれも保存する。 */
@@ -280,6 +451,7 @@ class Database(context: Context) :
             """
             UPDATE episodes
             SET position_sec = 0,
+                is_new = 0,
                 play_state = CASE WHEN play_state = 'IN_PROGRESS'
                                   THEN 'UNPLAYED' ELSE play_state END
             WHERE id = ?
@@ -288,21 +460,84 @@ class Database(context: Context) :
         )
     }
 
-    /** 最後まで再生したとき：再生済みにし、位置を消してキューからも外す。 */
+    /** 最後まで再生したとき：再生済みにし、位置を消してキューからも外す。新着でもなくなる。 */
     fun markPlayed(episodeId: String, durationSec: Int) {
         val values = ContentValues().apply {
             put("position_sec", 0)
             put("play_state", PlayState.PLAYED.name)
             put("in_queue", 0)
+            put("is_new", 0)
             if (durationSec > 0) put("duration_sec", durationSec)
         }
         writableDatabase.update("episodes", values, "id = ?", arrayOf(episodeId))
     }
 
+    /**
+     * 「すべて再生済みにする」の対象条件。
+     * 購読中番組のエピソードで、再生済みでなく、キューに入っておらず、
+     * 現在のエピソード（currentEpisodeId、無ければ空文字）でもないもの。
+     */
+    private val markAllPlayedCondition = """
+        id IN (
+            SELECT e.id FROM episodes e
+            JOIN shows s ON s.id = e.show_id
+            WHERE s.subscribed = 1
+              AND e.play_state != 'PLAYED'
+              AND e.in_queue = 0
+              AND e.id != ?
+        )
+    """.trimIndent()
+
+    /** 「すべて再生済みにする」の対象件数（確認ダイアログ用）。 */
+    fun countMarkAllPlayedTargets(currentEpisodeId: String?): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM episodes WHERE $markAllPlayedCondition",
+            arrayOf(currentEpisodeId ?: "")
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
+    /**
+     * キューに入っているものを除くすべてを再生済みにする。
+     * 対象は位置と新着フラグが消える。キューに入っているものと
+     * 現在のエピソードは変わらない。件数が多くても重くならないよう
+     * SQLでまとめて更新し、対象件数を返す。
+     */
+    fun markAllPlayedExceptQueued(currentEpisodeId: String?): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val count = db.rawQuery(
+                "SELECT COUNT(*) FROM episodes WHERE $markAllPlayedCondition",
+                arrayOf(currentEpisodeId ?: "")
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+            if (count > 0) {
+                db.execSQL(
+                    """
+                    UPDATE episodes
+                    SET position_sec = 0,
+                        play_state = 'PLAYED',
+                        is_new = 0
+                    WHERE $markAllPlayedCondition
+                    """.trimIndent(),
+                    arrayOf(currentEpisodeId ?: "")
+                )
+            }
+            db.setTransactionSuccessful()
+            return count
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun setInQueue(episodeId: String, inQueue: Boolean) {
+        if (inQueue) {
+            enqueue(episodeId)
+            return
+        }
+        // 外しても連番は残す（連番が単調に増え続けるように）。
+        // 入れ直したときは新しい連番が割り当てられ、末尾に来る。
         writableDatabase.update(
             "episodes",
-            ContentValues().apply { put("in_queue", if (inQueue) 1 else 0) },
+            ContentValues().apply { put("in_queue", 0) },
             "id = ?", arrayOf(episodeId)
         )
     }
@@ -311,6 +546,75 @@ class Database(context: Context) :
         writableDatabase.update(
             "episodes",
             ContentValues().apply { put("downloaded", if (downloaded) 1 else 0) },
+            "id = ?", arrayOf(episodeId)
+        )
+    }
+
+    /**
+     * キューに入れる。再生済みだったものは未再生（位置0）に戻して待ちに入れる。
+     * 途中だったものの位置はそのまま保持する。
+     * 入れた順の連番は、新しく入る場合だけ末尾の値を割り当てる
+     * （既に入っている場合は順序を変えない）。
+     */
+    fun enqueue(episodeId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val alreadyIn = db.query(
+                "episodes", arrayOf("in_queue"), "id = ?",
+                arrayOf(episodeId), null, null, null
+            ).use { cursor ->
+                cursor.moveToFirst() && cursor.getInt(0) != 0
+            }
+            if (alreadyIn) {
+                db.execSQL(
+                    """
+                    UPDATE episodes
+                    SET position_sec = CASE WHEN play_state = 'PLAYED'
+                                            THEN 0 ELSE position_sec END,
+                        play_state = CASE WHEN play_state = 'PLAYED'
+                                          THEN 'UNPLAYED' ELSE play_state END
+                    WHERE id = ?
+                    """.trimIndent(),
+                    arrayOf(episodeId)
+                )
+            } else {
+                val seq = nextQueueSeq(db)
+                db.execSQL(
+                    """
+                    UPDATE episodes
+                    SET in_queue = 1,
+                        queue_seq = ?,
+                        position_sec = CASE WHEN play_state = 'PLAYED'
+                                            THEN 0 ELSE position_sec END,
+                        play_state = CASE WHEN play_state = 'PLAYED'
+                                          THEN 'UNPLAYED' ELSE play_state END
+                    WHERE id = ?
+                    """.trimIndent(),
+                    arrayOf(seq, episodeId)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 未再生に戻す（位置を消す）。キューへの出し入れは変えない。 */
+    fun markUnplayed(episodeId: String) {
+        val values = ContentValues().apply {
+            put("position_sec", 0)
+            put("play_state", PlayState.UNPLAYED.name)
+            put("is_new", 0)
+        }
+        writableDatabase.update("episodes", values, "id = ?", arrayOf(episodeId))
+    }
+
+    /** 新着でなくする（再生を始めたときなど）。 */
+    fun clearNew(episodeId: String) {
+        writableDatabase.update(
+            "episodes",
+            ContentValues().apply { put("is_new", 0) },
             "id = ?", arrayOf(episodeId)
         )
     }

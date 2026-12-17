@@ -51,21 +51,12 @@ fun subscribeScreen(context: Context, palette: Palette, controller: Controller):
     }
 
     val subscribed = state.subscribedShows
-    val heading = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-    }
-    heading.addView(
-        textView(context, palette, "購読中", 17f, palette.text, bold = true),
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    )
-    heading.addView(textView(context, palette, "${subscribed.size}件", 13f, palette.muted))
-    content.addView(heading)
 
     // 3列タイル（左上から詰める）。最後のセルは追加アイコン。
+    // 「購読中　○件」の見出しは置かない。
     val grid = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(0, palette.dp(context, 16), 0, 0)
+        setPadding(0, palette.dp(context, 8), 0, 0)
     }
     val cells = mutableListOf<View>()
     subscribed.forEach { show ->

@@ -52,6 +52,10 @@ data class Episode(
     val playState: PlayState = PlayState.UNPLAYED,
     val inQueue: Boolean = false,
     val downloaded: Boolean = false,
+    /** 新着（フィード更新で見つかり、まだ再生・スキップしていない）。表示はデフォルトのまま。 */
+    val isNew: Boolean = false,
+    /** キューに入れた順の連番（大きいほど後から入れた）。0は未割り当て。 */
+    val queueSeq: Long = 0L,
 ) {
     val remainingMin: Int
         get() = if (durationSec <= 0) 0 else maxOf(1, (durationSec - positionSec + 59) / 60)

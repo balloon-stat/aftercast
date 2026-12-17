@@ -144,7 +144,13 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     timeRow.addView(totalTime)
     content.addView(timeRow)
 
-    // 操作列：再生速度、10秒戻る、再生／一時停止、30秒進む、スリープタイマー
+    // 操作列：再生速度、10秒戻る、再生／一時停止、30秒進む、スリープタイマー。
+    // 再生ボタンの中央が画面の横方向の真ん中に来るよう、左右のボタン群を
+    // 同じ重み（weight 1）の領域に入れて対称に置く。左右の領域が同じ幅に
+    // なるため、画面幅によらず再生ボタンは中央に来る。
+    // ボタンの間隔は、再生速度−10秒戻る／30秒進む−スリープタイマーが6dp、
+    // 10秒戻る−再生／再生−30秒進むが16dp（間隔を広げるため、
+    // 両脇のボタンのタップ範囲は56dpから48dpにした。アイコンの大きさは同じ）。
     val controls = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -152,6 +158,20 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = palette.dp(context, 18) }
+    }
+    val leftControls = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        )
+    }
+    val rightControls = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        )
     }
 
     fun speedLabel(): String {
@@ -163,7 +183,7 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     ).apply {
         gravity = Gravity.CENTER
         layoutParams = LinearLayout.LayoutParams(
-            palette.dp(context, 56), palette.dp(context, 56)
+            palette.dp(context, 48), palette.dp(context, 48)
         )
         isClickable = true
         contentDescription = "再生速度"
@@ -172,28 +192,33 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             text = speedLabel()
         }
     }
-    controls.addView(speedButton)
+    leftControls.addView(speedButton)
 
-    controls.addView(skipButton(context, palette, R.drawable.ic_replay_10, "10秒戻る") {
-        state.skipBy(-10)
-        seekBar.progress = state.positionSec
-        currentTime.text = formatTime(state.positionSec)
-    })
+    leftControls.addView(
+        skipButton(context, palette, R.drawable.ic_replay_10, "10秒戻る") {
+            state.skipBy(-10)
+            seekBar.progress = state.positionSec
+            currentTime.text = formatTime(state.positionSec)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).apply {
+                leftMargin = palette.dp(context, 6)
+                rightMargin = palette.dp(context, 16)
+            }
+        }
+    )
+    controls.addView(leftControls)
 
-    // 大きな再生／一時停止ボタン
+    // 大きな再生／一時停止ボタン（中央は画面の真ん中）
     val mainPlay = FrameLayout(context).apply {
         val size = palette.dp(context, 72)
-        layoutParams = LinearLayout.LayoutParams(size, size).apply {
-            leftMargin = palette.dp(context, 10)
-            rightMargin = palette.dp(context, 10)
-        }
+        layoutParams = LinearLayout.LayoutParams(size, size)
         background = circle(palette.blue)
         isClickable = true
         isFocusable = true
         contentDescription = if (state.isPlaying) "一時停止" else "再生"
         setOnClickListener {
+            // 画面更新は再生側の状態変化通知で行われる
             state.togglePlayPause()
-            controller.refresh()
         }
     }
     val mainIcon = ImageView(context).apply {
@@ -207,16 +232,23 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     )
     controls.addView(mainPlay)
 
-    controls.addView(skipButton(context, palette, R.drawable.ic_forward_30, "30秒進む") {
-        state.skipBy(30)
-        seekBar.progress = state.positionSec
-        currentTime.text = formatTime(state.positionSec)
-    })
+    rightControls.addView(
+        skipButton(context, palette, R.drawable.ic_forward_30, "30秒進む") {
+            state.skipBy(30)
+            seekBar.progress = state.positionSec
+            currentTime.text = formatTime(state.positionSec)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).apply {
+                leftMargin = palette.dp(context, 16)
+                rightMargin = palette.dp(context, 6)
+            }
+        }
+    )
 
-    controls.addView(
+    rightControls.addView(
         FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
-                palette.dp(context, 56), palette.dp(context, 56)
+                palette.dp(context, 48), palette.dp(context, 48)
             )
             isClickable = true
             contentDescription = "スリープタイマー"
@@ -231,6 +263,7 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
         }
     )
+    controls.addView(rightControls)
     content.addView(controls)
 
     // 下段の道具：キュー、保存、共有、詳細
@@ -241,20 +274,30 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = palette.dp(context, 26) }
     }
-    val toolItems = listOf(
-        Triple(R.drawable.ic_queue, "キュー", "キューは今後の段階で用意します"),
-        Triple(R.drawable.ic_download, "保存", "ダウンロードは今後の段階で用意します"),
-        Triple(R.drawable.ic_share, "共有", "共有は今後の段階で用意します"),
-        Triple(R.drawable.ic_info, "詳細", "詳細は今後の段階で用意します")
+    // キューは待ち一覧シートを開く。他は今後の段階のためトーストのまま。
+    val toolItems: List<Triple<Int, String, () -> Unit>> = listOf(
+        Triple(R.drawable.ic_queue, "キュー") {
+            state.queueSheetOpen = true
+            controller.refresh()
+        },
+        Triple(R.drawable.ic_download, "保存") {
+            controller.toast("ダウンロードは今後の段階で用意します")
+        },
+        Triple(R.drawable.ic_share, "共有") {
+            controller.toast("共有は今後の段階で用意します")
+        },
+        Triple(R.drawable.ic_info, "詳細") {
+            controller.toast("詳細は今後の段階で用意します")
+        }
     )
-    toolItems.forEach { (iconRes, label, message) ->
+    toolItems.forEach { (iconRes, label, action) ->
         val tool = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             isClickable = true
             contentDescription = label
             setPadding(0, palette.dp(context, 8), 0, palette.dp(context, 8))
-            setOnClickListener { controller.toast(message) }
+            setOnClickListener { action() }
         }
         val icon = ImageView(context).apply {
             setImageResource(iconRes)
@@ -337,7 +380,7 @@ private fun skipButton(
 ): View {
     val frame = FrameLayout(context).apply {
         layoutParams = LinearLayout.LayoutParams(
-            palette.dp(context, 56), palette.dp(context, 56)
+            palette.dp(context, 48), palette.dp(context, 48)
         )
         isClickable = true
         isFocusable = true

@@ -215,9 +215,13 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
     priorityBlock.addView(options)
     val priorityNote = textView(
         context, palette,
-        "待ちのエピソードは、優先順位の高い番組から先に再生します。",
+        "待ちのエピソードは、優先順位の高い番組から先に再生します。" +
+            "最優先は1つの番組だけに付けられます。",
         12f, palette.muted
-    ).apply { setPadding(0, palette.dp(context, 8), 0, 0) }
+    ).apply {
+        setLineSpacing(0f, 1.35f)
+        setPadding(0, palette.dp(context, 8), 0, 0)
+    }
     priorityBlock.addView(priorityNote)
     content.addView(priorityBlock)
 
@@ -245,9 +249,43 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
     )
     content.addView(sectionHeading)
 
-    state.episodesOf(show).forEach { episode ->
+    // エピソード一覧は最初20件まで。「もっと見る」で50件ずつ追加表示する
+    // （開く・閉じるの反応を軽くするため。保存自体は全件ある）。
+    val episodes = state.episodesOf(show)
+    episodes.forEach { episode ->
         content.addView(showEpisodeRow(context, palette, controller, episode))
         content.addView(divider(context, palette))
+    }
+    val remaining = state.episodeCountOf(show) - episodes.size
+    if (remaining > 0) {
+        val moreHolder = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, palette.dp(context, 16), 0, palette.dp(context, 4))
+        }
+        moreHolder.addView(
+            textView(
+                context, palette,
+                "もっと見る（残り${remaining}件）",
+                15f, palette.blue, bold = true
+            ).apply {
+                background = roundedBorder(palette.bg, palette.blue, 22, context, palette)
+                gravity = Gravity.CENTER
+                setPadding(
+                    palette.dp(context, 28), palette.dp(context, 11),
+                    palette.dp(context, 28), palette.dp(context, 11)
+                )
+                isClickable = true
+                isFocusable = true
+                contentDescription = "エピソードをもっと見る（残り${remaining}件）"
+                setOnClickListener {
+                    // 同じ画面の再描画なのでスクロール位置は保たれる
+                    state.showMoreEpisodes()
+                    controller.refresh()
+                }
+            }
+        )
+        content.addView(moreHolder)
     }
 
     scroll.addView(content)
@@ -287,7 +325,10 @@ private fun borderedIconButton(
 
 /**
  * 番組詳細のエピソード行。左に日付（進み具合バーは置かない）、
- * 再生済みは行全体を薄く表示する。
+ * 再生済みは行全体を薄く表示する。再生ボタンは置かず、行自体を押すと
+ * エピソード詳細モーダルが下に出る（再生はモーダルのボタンから。
+ * キュー・ダウンロードのボタンはそのまま押せる）。
+ * 現在のエピソードはエピソード名を青くして分かるようにする。
  */
 private fun showEpisodeRow(
     context: Context,
@@ -297,15 +338,25 @@ private fun showEpisodeRow(
 ): View {
     val state = controller.state
     val played = episode.playState == PlayState.PLAYED
-    val playingThis = state.isCurrentEpisode(episode) && state.isPlaying
+    val isCurrent = state.isCurrentEpisode(episode)
 
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         setPadding(
             palette.dp(context, 20), palette.dp(context, 14),
             palette.dp(context, 12), palette.dp(context, 14)
         )
-        alpha = if (played && !state.isCurrentEpisode(episode)) 0.55f else 1f
+        alpha = if (played && !isCurrent) 0.55f else 1f
+        isClickable = true
+        isFocusable = true
+        contentDescription = "${episode.title}の詳細"
+        setOnClickListener {
+            // 行タップは詳細モーダル。番組詳細のスクロール位置は
+            // 同じ画面の再描画として保たれる（MainActivity.refresh）。
+            state.detailEpisodeId = episode.id
+            controller.refresh()
+        }
     }
 
     // 日付
@@ -341,7 +392,11 @@ private fun showEpisodeRow(
             12f, palette.muted
         )
     )
-    val title = textView(context, palette, episode.title, 16f, palette.text, medium = true).apply {
+    val title = textView(
+        context, palette, episode.title, 16f,
+        if (isCurrent) palette.blue else palette.text,
+        medium = true
+    ).apply {
         setLineSpacing(0f, 1.25f)
         setPadding(0, palette.dp(context, 5), 0, 0)
     }
@@ -360,33 +415,25 @@ private fun showEpisodeRow(
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
 
-    // 操作：再生ボタンとダウンロード状態
+    // 操作：キュー、ダウンロード状態（再生は詳細モーダルのボタンから）
     val actions = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
     }
-    val playButton = FrameLayout(context).apply {
-        val size = palette.dp(context, 52)
-        layoutParams = LinearLayout.LayoutParams(size, size)
-        background = roundedBorder(palette.bg, palette.border, 26, context, palette)
-        isClickable = true
-        isFocusable = true
-        contentDescription = "${episode.title}を${if (playingThis) "一時停止" else "再生"}"
-        setOnClickListener {
-            state.toggleEpisode(episode)
+
+    // キューへの出し入れ（古いエピソードも待ちに入れられるようにする）
+    val inQueue = state.queuedIds.contains(episode.id)
+    actions.addView(
+        smallIconButton(
+            context, palette,
+            if (inQueue) R.drawable.ic_check_circle else R.drawable.ic_queue_add,
+            if (inQueue) palette.blue else palette.muted,
+            if (inQueue) "キューに追加済み" else "キューに追加"
+        ) {
+            state.toggleQueue(episode)
             controller.refresh()
         }
-    }
-    val playIcon = ImageView(context).apply {
-        setImageResource(if (playingThis) R.drawable.ic_pause else R.drawable.ic_play)
-        imageTintList = android.content.res.ColorStateList.valueOf(palette.blue)
-    }
-    val playIconSize = palette.dp(context, 28)
-    playButton.addView(
-        playIcon,
-        FrameLayout.LayoutParams(playIconSize, playIconSize, Gravity.CENTER)
     )
-    actions.addView(playButton)
 
     val downloaded = state.downloadedIds.contains(episode.id)
     actions.addView(
