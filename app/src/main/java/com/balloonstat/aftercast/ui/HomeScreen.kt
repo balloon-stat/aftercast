@@ -151,12 +151,14 @@ private fun homeEpisodeRow(
         }
     )
     val downloaded = state.downloadedIds.contains(episode.id)
+    // 右側のボタン同士の隙間をほんの少し広くする（左余白4dp）
     actions.addView(
         smallIconButton(
             context, palette,
             if (downloaded) R.drawable.ic_check_circle else R.drawable.ic_download,
             if (downloaded) palette.blue else palette.muted,
-            if (downloaded) "ダウンロード済み" else "ダウンロード"
+            if (downloaded) "ダウンロード済み" else "ダウンロード",
+            leftMarginDp = 4
         ) {
             if (downloaded) {
                 state.downloadedIds.remove(episode.id)
@@ -171,7 +173,8 @@ private fun homeEpisodeRow(
             context, palette,
             R.drawable.ic_more,
             palette.muted,
-            "その他の操作"
+            "その他の操作",
+            leftMarginDp = 4
         ) {
             controller.toast("その他の操作は今後の段階で用意します")
         }

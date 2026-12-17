@@ -46,11 +46,14 @@ fun smallIconButton(
     iconRes: Int,
     tint: Int,
     contentDescription: String,
+    leftMarginDp: Int = 0,
     onClick: () -> Unit
 ): FrameLayout {
     val size = palette.dp(context, 52)
     val frame = FrameLayout(context).apply {
-        layoutParams = LinearLayout.LayoutParams(size, size)
+        layoutParams = LinearLayout.LayoutParams(size, size).apply {
+            leftMargin = palette.dp(context, leftMarginDp)
+        }
         isClickable = true
         isFocusable = true
         this.contentDescription = contentDescription

@@ -27,8 +27,8 @@ fun bottomNav(context: Context, palette: Palette, controller: Controller): View 
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         setPadding(
-            palette.dp(context, 12), palette.dp(context, 6),
-            palette.dp(context, 12), palette.dp(context, 8)
+            palette.dp(context, 12), palette.dp(context, 8),
+            palette.dp(context, 12), palette.dp(context, 10)
         )
     }
 
@@ -39,25 +39,23 @@ fun bottomNav(context: Context, palette: Palette, controller: Controller): View 
     )
     items.forEach { (tab, iconRes) ->
         val selected = state.tab == tab && state.screen == Screen.TAB
-        // タップ範囲はタブ全体。見た目は中央のピルに寄せる
         val item = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             isClickable = true
             isFocusable = true
             contentDescription = tab.label
             setOnClickListener { controller.showTab(tab) }
         }
 
-        // アイコンとラベルを1つのまとまりにする。
-        // 選択中は全体を薄い青のピル状の背景で包み、未選択も同じ配置で一体に見せる
-        val pill = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            if (selected) background = rounded(palette.blueSoft, 28, context, palette)
+        // 選択中のアイコンには薄い青の丸みのある背景を付ける
+        val iconHolder = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            if (selected) background = rounded(palette.blueSoft, 16, context, palette)
             setPadding(
-                palette.dp(context, 26), palette.dp(context, 6),
-                palette.dp(context, 26), palette.dp(context, 7)
+                palette.dp(context, 20), palette.dp(context, 4),
+                palette.dp(context, 20), palette.dp(context, 4)
             )
         }
         val icon = ImageView(context).apply {
@@ -69,7 +67,15 @@ fun bottomNav(context: Context, palette: Palette, controller: Controller): View 
                 palette.dp(context, 24), palette.dp(context, 24)
             )
         }
-        pill.addView(icon)
+        iconHolder.addView(icon)
+        // アイコンの中央とテキストの中央を合わせる
+        item.addView(
+            iconHolder,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        )
 
         val label = textView(
             context, palette,
@@ -79,9 +85,15 @@ fun bottomNav(context: Context, palette: Palette, controller: Controller): View 
             bold = selected,
             medium = !selected
         )
-        label.setPadding(0, palette.dp(context, 2), 0, 0)
-        pill.addView(label)
-        item.addView(pill)
+        label.setPadding(0, palette.dp(context, 4), 0, 0)
+        label.gravity = Gravity.CENTER_HORIZONTAL
+        item.addView(
+            label,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        )
 
         row.addView(
             item,
