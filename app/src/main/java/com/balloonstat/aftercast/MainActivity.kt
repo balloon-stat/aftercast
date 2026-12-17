@@ -15,6 +15,8 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.Toast
+import com.balloonstat.aftercast.link.feedUrlFromLink
+import com.balloonstat.aftercast.link.firstFeedUrlInText
 import com.balloonstat.aftercast.model.Show
 import com.balloonstat.aftercast.ui.AppState
 import com.balloonstat.aftercast.ui.Controller
@@ -33,7 +35,7 @@ import com.balloonstat.aftercast.ui.showScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
 
 /**
- * aftercast 第5段階：バックグラウンド再生とBluetooth・車載操作。
+ * aftercast 第6段階：Museからの購読登録。
  *
  * RSSのURLで購読して保存し、ホームと番組詳細に実データのエピソード一覧を表示、
  * ストリーミング再生と再生位置の保存・再開を行う。
@@ -43,6 +45,9 @@ import com.balloonstat.aftercast.ui.subscribeScreen
  * 待ちがなくなったら停止位置から上から順にループ再生する。
  * 画面を閉じても再生は続き、通知とメディアセッション（Bluetooth・車載操作）は
  * playback/PlaybackService が担う。通知を押すと再生画面が開く。
+ * 購読リンク（aftercast://subscribe?url=...）、feed:// リンク、テキスト共有を
+ * 受け取ると、フィードを取得してその番組の詳細を開く（自動では購読しない。
+ * link/SubscribeLink.kt）。
  *
  * 再生画面ではミニプレイヤーと下部タブを隠す。
  */
@@ -149,6 +154,10 @@ class MainActivity : Activity(), Controller {
         refreshNow()
         // 通知を押して開いた場合は再生画面を出す
         handleOpenPlayerIntent(intent)
+        // 購読リンク・共有で開いた場合は番組詳細を出す。
+        // 画面回転などで作り直されたとき（savedInstanceState があるとき）は
+        // 同じリンクをもう一度処理しない。
+        if (savedInstanceState == null) handleSubscribeIntent(intent)
 
         // 起動時に購読フィードを一度だけ更新する（ポーリングはしない）
         if (!startupRefreshDone) {
@@ -168,6 +177,9 @@ class MainActivity : Activity(), Controller {
         setIntent(intent)
         // 通知を押して開いた場合は再生画面を出す
         handleOpenPlayerIntent(intent)
+        // 起動中（再生中を含む）に購読リンク・共有を受け取った場合も
+        // 再生を止めずに番組詳細を出す
+        handleSubscribeIntent(intent)
     }
 
     /** 通知タップで開いたときに再生画面へ移る。 */
@@ -176,6 +188,52 @@ class MainActivity : Activity(), Controller {
             state.hasCurrent
         ) {
             openPlayer()
+        }
+    }
+
+    /**
+     * 購読リンク（aftercast://subscribe?url=...）、feed:// リンク、
+     * テキスト共有を受け取ったら、フィードを取得して番組詳細を開く。
+     * 確認画面は出さず、自動では購読しない（購読は番組詳細のボタンから）。
+     * 取得できない場合は理由を知らせて通常の画面のままにする。
+     */
+    private fun handleSubscribeIntent(intent: Intent?) {
+        if (intent == null) return
+        val feedUrl = when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val link = intent.dataString ?: return
+                feedUrlFromLink(link) ?: run {
+                    toast("購読リンクを読み取れませんでした")
+                    return
+                }
+            }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") != true) return
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                text?.let { firstFeedUrlInText(it) } ?: run {
+                    toast("共有された文章にURLが見つかりませんでした")
+                    return
+                }
+            }
+            else -> return
+        }
+        toast("フィードを取得しています")
+        state.loadShowFromFeedUrl(feedUrl) { show, alreadySubscribed, error ->
+            if (isFinishing || isDestroyed) return@loadShowFromFeedUrl
+            when {
+                show != null -> {
+                    // 開いていたシートは閉じて番組詳細を出す
+                    state.addSheetOpen = false
+                    state.queueSheetOpen = false
+                    openShow(show)
+                    if (alreadySubscribed) toast("既に購読しています")
+                }
+                else -> {
+                    toast(error ?: "フィードを取得できませんでした")
+                    refresh()
+                }
+            }
         }
     }
 

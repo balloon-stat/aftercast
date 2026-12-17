@@ -24,14 +24,46 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
+        <!-- launchMode="singleTask" と独自の taskAffinity で、購読リンク・共有・
+             通知・ランチャーのいずれから開いても常にaftercast自身のタスクで開く。
+             他のアプリ（Muse等）のタスクの中に積まれると、戻る操作でタスクを
+             背面へ回す処理（MainActivity.goBack）で元のアプリに戻れなくなるため。
+             起動中の受け取りは onNewIntent で処理し、画面は二重に積まれない -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.balloonstat.aftercast"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Museからの購読登録：aftercast専用の購読リンク
+                 aftercast://subscribe?url=<URLエンコードしたRSSのURL> -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="subscribe"
+                    android:scheme="aftercast" />
+            </intent-filter>
+
+            <!-- feed:// リンク（httpsに読み替えて取得する） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="feed" />
+            </intent-filter>
+
+            <!-- 他のアプリからのテキスト共有（文章の中の最初のURLが対象） -->
+            <intent-filter android:label="aftercastで購読">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
 

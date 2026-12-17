@@ -626,6 +626,62 @@ class AppState(context: Context) : PlayerController.Listener {
         return result.mode
     }
 
+    // 購読リンク・共有からの読み込みの世代。短時間に複数受け取った場合は
+    // 最後のものだけを画面へ反映する（先のものの保存自体は行われる）。
+    private var linkLoadSeq: Int = 0
+
+    /**
+     * 購読リンクや共有で受け取ったRSSのURLのフィードを取得して保存し、
+     * 番組詳細を開ける状態にする（第6段階）。
+     * 自動では購読しない。未購読の番組は未購読のまま保存し、
+     * 番組詳細の購読ボタンで購読できるようにする。
+     * 購読済みの番組は通常のフィード更新と同じ扱いで、
+     * 新しく見つかったエピソードは新着として待ちに入る。
+     * 再生には触れないので、再生中に受け取っても再生は止まらない。
+     * @param onResult 番組（失敗時は null）、既に購読中だったか、失敗理由
+     */
+    fun loadShowFromFeedUrl(
+        rawUrl: String,
+        onResult: (show: Show?, alreadySubscribed: Boolean, error: String?) -> Unit
+    ) {
+        val seq = ++linkLoadSeq
+        executor.execute {
+            val feed = try {
+                FeedFetcher.fetch(rawUrl)
+            } catch (e: FeedFetcher.FeedFetchException) {
+                mainHandler.post {
+                    if (seq == linkLoadSeq) onResult(null, false, e.message)
+                }
+                return@execute
+            } catch (e: Exception) {
+                mainHandler.post {
+                    if (seq == linkLoadSeq) {
+                        onResult(null, false, "フィードを取得できませんでした")
+                    }
+                }
+                return@execute
+            }
+            mainHandler.post {
+                if (seq != linkLoadSeq) return@post
+                val alreadySubscribed =
+                    shows.firstOrNull { it.id == feed.show.id }?.subscribed == true
+                // 未購読のまま保存する。既存の番組では購読状態がそのまま残る
+                // （Database.saveFeed）。購読した時点では待ちに入れない仕様も
+                // そのまま（未購読の新規エピソードは待ちに入らない）。
+                val result = database.saveFeed(
+                    feed.copy(show = feed.show.copy(subscribed = false)),
+                    subscribe = false
+                )
+                reload()
+                onNewEpisodesQueued(result.newQueuedCount)
+                if (currentEpisode == null) {
+                    currentEpisode = database.loadHomeEpisodes(null, 1).firstOrNull()
+                }
+                onResult(showById(feed.show.id), alreadySubscribed, null)
+            }
+        }
+    }
+
     /** 購読中の全フィードを再取得する（起動時と手動更新）。 */
     fun refreshAllFeeds(notify: Boolean) {
         val targets = subscribedShows

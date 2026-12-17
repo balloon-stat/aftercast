@@ -8,7 +8,7 @@
 
 ## 現在の状態
 
-第5段階「バックグラウンド再生とBluetooth・車載操作」です（実機確認待ち）。
+第6段階「Museからの購読登録」です（実機確認待ち）。
 RSSのURLで購読して保存し、
 ホームと番組詳細に実データのエピソード一覧を表示します。
 ストリーミング再生、10秒戻る／30秒進む、シーク、再生速度、
@@ -32,6 +32,9 @@ RSSのURLで購読して保存し、
 画面を閉じても再生は続き、通知から操作できます。Bluetooth音声機器に接続したら
 自動で再生を始め、切断したら一時停止して位置を記憶します。車のナビやハンドルからは
 再生／一時停止、停止、次へ（30秒進む）、前へ（10秒戻る）を操作できます。
+購読リンク `aftercast://subscribe?url=<URLエンコードしたRSSのURL>` や
+`feed://` リンクを開く、または他のアプリからテキストを共有すると、
+その番組の詳細が開いて購読ボタンから購読できます（自動では購読しません）。
 
 - 画面デザインと仕様：`design/README.md`
 - 開発予定：`PLAN.md`
@@ -46,7 +49,7 @@ RSSのURLで購読して保存し、
 ./build.sh
 ```
 
-`aftercast-step5.apk` がプロジェクト直下に出力されます。
+`aftercast-step6.apk` がプロジェクト直下に出力されます。
 署名鍵 `aftercast.keystore` はプロジェクト直下に置きますが、Gitには入れません
 （同じ鍵で上書きインストールするため）。
 
@@ -59,6 +62,7 @@ RSSのURLで購読して保存し、
 - `app/src/main/java/com/balloonstat/aftercast/playback/`：バックグラウンド再生のサービス、通知、メディアセッション、オーディオフォーカス、Bluetooth機器の接続監視と判定
 - `app/src/main/java/com/balloonstat/aftercast/queue/`：優先度つきキューの順序と新規エピソードの扱いの判定
 - `app/src/main/java/com/balloonstat/aftercast/library/`：ライブラリのフォルダ読み取りと、次に再生するものの判定
+- `app/src/main/java/com/balloonstat/aftercast/link/`：購読リンクと共有文章の解釈
 - `app/src/main/java/com/balloonstat/aftercast/ui/`：各画面と共通部品
 - `app/src/main/res/`：アイコン、テーマ、文字列
 - `design/`：画面デザイン案（HTML試作）
