@@ -1,0 +1,183 @@
+package com.balloonstat.aftercast.ui
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+
+/** アイコンだけのボタン（48dpのタップ範囲に24dpのアイコン）。 */
+fun iconButton(
+    context: Context,
+    palette: Palette,
+    iconRes: Int,
+    tint: Int,
+    contentDescription: String,
+    onClick: () -> Unit
+): FrameLayout {
+    val size = palette.dp(context, 48)
+    val frame = FrameLayout(context).apply {
+        layoutParams = LinearLayout.LayoutParams(size, size)
+        isClickable = true
+        isFocusable = true
+        this.contentDescription = contentDescription
+        setOnClickListener { onClick() }
+    }
+    val icon = ImageView(context).apply {
+        setImageResource(iconRes)
+        imageTintList = ColorStateList.valueOf(tint)
+    }
+    val iconSize = palette.dp(context, 24)
+    frame.addView(
+        icon,
+        FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
+    )
+    return frame
+}
+
+/** 小さめのアイコンボタン（エピソード行の操作など）。 */
+fun smallIconButton(
+    context: Context,
+    palette: Palette,
+    iconRes: Int,
+    tint: Int,
+    contentDescription: String,
+    onClick: () -> Unit
+): FrameLayout {
+    val size = palette.dp(context, 44)
+    val frame = FrameLayout(context).apply {
+        layoutParams = LinearLayout.LayoutParams(size, size)
+        isClickable = true
+        isFocusable = true
+        this.contentDescription = contentDescription
+        setOnClickListener { onClick() }
+    }
+    val icon = ImageView(context).apply {
+        setImageResource(iconRes)
+        imageTintList = ColorStateList.valueOf(tint)
+    }
+    val iconSize = palette.dp(context, 22)
+    frame.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+    return frame
+}
+
+/**
+ * タブ画面共通のヘッダー。左にタブ名、右にメニューアイコン。
+ * 検索欄・キャストアイコン・中央のアプリ名・アカウントアイコンは置かない。
+ */
+fun tabHeader(
+    context: Context,
+    palette: Palette,
+    title: String,
+    onMenu: () -> Unit
+): LinearLayout {
+    val header = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(palette.bg)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            palette.dp(context, 60)
+        )
+        setPadding(palette.dp(context, 20), 0, palette.dp(context, 8), 0)
+    }
+    val titleView = textView(context, palette, title, 22f, palette.text, bold = true)
+    header.addView(
+        titleView,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    )
+    header.addView(
+        iconButton(
+            context, palette,
+            com.balloonstat.aftercast.R.drawable.ic_menu,
+            palette.text,
+            "メニュー",
+            onMenu
+        )
+    )
+    return header
+}
+
+/** 進み具合の細いバー（途中のエピソード、ミニプレイヤー下端）。 */
+class ProgressLineView(
+    context: Context,
+    private val trackColor: Int,
+    private val fillColor: Int
+) : View(context) {
+
+    var fraction: Float = 0f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val h = height.toFloat()
+        val radius = h / 2f
+        paint.color = trackColor
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), h, radius, radius, paint)
+        if (fraction > 0f) {
+            paint.color = fillColor
+            canvas.drawRoundRect(0f, 0f, width * fraction, h, radius, radius, paint)
+        }
+    }
+}
+
+/**
+ * 再生中を示す動くイコライザー（ライブラリ案A）。
+ * 表示されている間だけ、3本の棒が上下する。
+ */
+class EqualizerView(
+    context: Context,
+    private val barColor: Int
+) : View(context) {
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barColor }
+    private var phase: Float = 0f
+    private var running: Boolean = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            phase += 0.35f
+            invalidate()
+            postDelayed(this, 90)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        running = true
+        post(tick)
+    }
+
+    override fun onDetachedFromWindow() {
+        running = false
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val barCount = 3
+        val gap = width * 0.14f
+        val barWidth = (width - gap * (barCount - 1)) / barCount
+        for (i in 0 until barCount) {
+            val wave = 0.5f + 0.5f * kotlin.math.sin(phase + i * 1.9f).toFloat()
+            val barHeight = height * (0.3f + 0.7f * wave)
+            val left = i * (barWidth + gap)
+            val top = height - barHeight
+            canvas.drawRoundRect(
+                left, top, left + barWidth, height.toFloat(),
+                barWidth / 2f, barWidth / 2f, paint
+            )
+        }
+    }
+}

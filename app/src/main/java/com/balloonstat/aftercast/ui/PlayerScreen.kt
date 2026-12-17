@@ -1,0 +1,331 @@
+package com.balloonstat.aftercast.ui
+
+import android.content.Context
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import com.balloonstat.aftercast.R
+
+/**
+ * 再生画面。大きなアートワーク、シークバー、再生速度、
+ * 10秒戻る／再生・一時停止／30秒進む、スリープタイマー、
+ * キュー・保存・共有・詳細、エピソードの説明。
+ * この画面ではミニプレイヤーと下部タブを隠す（MainActivity側）。
+ * 第1段階では実際の音声は出さず、位置と見た目だけが動く。
+ */
+fun playerScreen(context: Context, palette: Palette, controller: Controller): View {
+    val state = controller.state
+    val show = state.currentArtShow
+
+    val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(palette.bg)
+    }
+
+    // ヘッダー：閉じる、再生中＋番組名、その他
+    val header = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            palette.dp(context, 60)
+        )
+        setPadding(palette.dp(context, 8), 0, palette.dp(context, 8), 0)
+    }
+    header.addView(
+        iconButton(context, palette, R.drawable.ic_chevron_down, palette.text, "閉じる") {
+            controller.goBack()
+        }
+    )
+    val headerCopy = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+    }
+    headerCopy.addView(
+        textView(context, palette, "再生中", 12f, palette.muted).apply {
+            gravity = Gravity.CENTER
+        }
+    )
+    headerCopy.addView(
+        textView(context, palette, state.currentShowName, 15f, palette.text, bold = true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+    )
+    header.addView(
+        headerCopy,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    )
+    header.addView(
+        iconButton(context, palette, R.drawable.ic_more, palette.text, "その他の操作") {
+            controller.toast("その他の操作は今後の段階で用意します")
+        }
+    )
+    root.addView(header)
+
+    val scroll = ScrollView(context).apply { isFillViewport = true }
+    val content = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(
+            palette.dp(context, 24), palette.dp(context, 12),
+            palette.dp(context, 24), palette.dp(context, 28)
+        )
+    }
+
+    // 大きなアートワーク（画面幅に合わせて上限を決める）
+    val screenWidthDp = context.resources.displayMetrics.widthPixels /
+        context.resources.displayMetrics.density
+    val artSize = minOf(300, (screenWidthDp - 48).toInt()).coerceAtLeast(200)
+    content.addView(
+        artwork(context, palette, show, artSize, labelSizeSp = 30f, radiusDp = 16)
+    )
+
+    // タイトルと番組名
+    val title = textView(context, palette, state.currentTitle, 21f, palette.text, bold = true).apply {
+        gravity = Gravity.CENTER
+        setLineSpacing(0f, 1.3f)
+        setPadding(0, palette.dp(context, 24), 0, 0)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    }
+    content.addView(title)
+    val showName = textView(context, palette, state.currentShowName, 15f, palette.muted).apply {
+        gravity = Gravity.CENTER
+        setPadding(0, palette.dp(context, 8), 0, 0)
+    }
+    content.addView(showName)
+
+    // シークバーと再生時間
+    val currentTime = textView(
+        context, palette, formatTime(state.positionSec), 13f, palette.muted
+    )
+    val seekBar = SeekBar(context).apply {
+        max = maxOf(1, state.durationSec)
+        progress = state.positionSec
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = palette.dp(context, 20) }
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    state.positionSec = progress
+                    currentTime.text = formatTime(progress)
+                }
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+    }
+    content.addView(seekBar)
+
+    val timeRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    }
+    timeRow.addView(
+        currentTime,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    )
+    timeRow.addView(
+        textView(context, palette, formatTime(state.durationSec), 13f, palette.muted)
+    )
+    content.addView(timeRow)
+
+    // 操作列：再生速度、10秒戻る、再生／一時停止、30秒進む、スリープタイマー
+    val controls = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = palette.dp(context, 18) }
+    }
+
+    fun speedLabel(): String {
+        val speed = state.speeds[state.speedIndex]
+        return if (speed == 1.0f) "1.0×" else "${speed}×".replace(".0×", "×")
+    }
+    val speedButton = textView(
+        context, palette, speedLabel(), 15f, palette.text, bold = true
+    ).apply {
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(
+            palette.dp(context, 56), palette.dp(context, 56)
+        )
+        isClickable = true
+        contentDescription = "再生速度"
+        setOnClickListener {
+            state.speedIndex = (state.speedIndex + 1) % state.speeds.size
+            text = speedLabel()
+        }
+    }
+    controls.addView(speedButton)
+
+    controls.addView(skipButton(context, palette, R.drawable.ic_replay_10, "10秒戻る") {
+        state.positionSec = maxOf(0, state.positionSec - 10)
+        seekBar.progress = state.positionSec
+        currentTime.text = formatTime(state.positionSec)
+    })
+
+    // 大きな再生／一時停止ボタン
+    val mainPlay = FrameLayout(context).apply {
+        val size = palette.dp(context, 72)
+        layoutParams = LinearLayout.LayoutParams(size, size).apply {
+            leftMargin = palette.dp(context, 10)
+            rightMargin = palette.dp(context, 10)
+        }
+        background = circle(palette.blue)
+        isClickable = true
+        isFocusable = true
+        contentDescription = if (state.isPlaying) "一時停止" else "再生"
+        setOnClickListener {
+            state.togglePlayPause()
+            controller.refresh()
+        }
+    }
+    val mainIcon = ImageView(context).apply {
+        setImageResource(if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        imageTintList = android.content.res.ColorStateList.valueOf(palette.onBlue)
+    }
+    val mainIconSize = palette.dp(context, 36)
+    mainPlay.addView(
+        mainIcon,
+        FrameLayout.LayoutParams(mainIconSize, mainIconSize, Gravity.CENTER)
+    )
+    controls.addView(mainPlay)
+
+    controls.addView(skipButton(context, palette, R.drawable.ic_forward_30, "30秒進む") {
+        state.positionSec = minOf(state.durationSec, state.positionSec + 30)
+        seekBar.progress = state.positionSec
+        currentTime.text = formatTime(state.positionSec)
+    })
+
+    controls.addView(
+        FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                palette.dp(context, 56), palette.dp(context, 56)
+            )
+            isClickable = true
+            contentDescription = "スリープタイマー"
+            setOnClickListener {
+                controller.toast("スリープタイマーは今後の段階で用意します")
+            }
+            val icon = ImageView(context).apply {
+                setImageResource(R.drawable.ic_timer)
+                imageTintList = android.content.res.ColorStateList.valueOf(palette.text)
+            }
+            val iconSize = palette.dp(context, 26)
+            addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+        }
+    )
+    content.addView(controls)
+
+    // 下段の道具：キュー、保存、共有、詳細
+    val tools = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = palette.dp(context, 26) }
+    }
+    val toolItems = listOf(
+        Triple(R.drawable.ic_queue, "キュー", "キューは今後の段階で用意します"),
+        Triple(R.drawable.ic_download, "保存", "ダウンロードは今後の段階で用意します"),
+        Triple(R.drawable.ic_share, "共有", "共有は今後の段階で用意します"),
+        Triple(R.drawable.ic_info, "詳細", "詳細は今後の段階で用意します")
+    )
+    toolItems.forEach { (iconRes, label, message) ->
+        val tool = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            contentDescription = label
+            setPadding(0, palette.dp(context, 8), 0, palette.dp(context, 8))
+            setOnClickListener { controller.toast(message) }
+        }
+        val icon = ImageView(context).apply {
+            setImageResource(iconRes)
+            imageTintList = android.content.res.ColorStateList.valueOf(palette.muted)
+            layoutParams = LinearLayout.LayoutParams(
+                palette.dp(context, 24), palette.dp(context, 24)
+            )
+        }
+        tool.addView(icon)
+        val labelView = textView(context, palette, label, 12f, palette.muted)
+        labelView.setPadding(0, palette.dp(context, 6), 0, 0)
+        tool.addView(labelView)
+        tools.addView(
+            tool,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+    }
+    content.addView(tools)
+
+    // エピソードの説明
+    val descriptionBlock = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = palette.dp(context, 26) }
+    }
+    descriptionBlock.addView(
+        textView(context, palette, "エピソードの説明", 16f, palette.text, bold = true)
+    )
+    val descriptionText = if (state.source == Source.LIBRARY) {
+        "端末内のMP3ファイルです。ポッドキャストの待ちがないときに再生します。"
+    } else {
+        state.currentEpisode.description
+    }
+    val description = textView(context, palette, descriptionText, 14f, palette.muted).apply {
+        setLineSpacing(0f, 1.45f)
+        setPadding(0, palette.dp(context, 10), 0, 0)
+    }
+    descriptionBlock.addView(description)
+    content.addView(descriptionBlock)
+
+    scroll.addView(content)
+    root.addView(
+        scroll,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+    )
+    return root
+}
+
+private fun skipButton(
+    context: Context,
+    palette: Palette,
+    iconRes: Int,
+    contentDescription: String,
+    onClick: () -> Unit
+): View {
+    val frame = FrameLayout(context).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            palette.dp(context, 56), palette.dp(context, 56)
+        )
+        isClickable = true
+        isFocusable = true
+        this.contentDescription = contentDescription
+        setOnClickListener { onClick() }
+    }
+    val icon = ImageView(context).apply {
+        setImageResource(iconRes)
+        imageTintList = android.content.res.ColorStateList.valueOf(palette.text)
+    }
+    val iconSize = palette.dp(context, 30)
+    frame.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+    return frame
+}

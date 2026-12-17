@@ -1,0 +1,91 @@
+package com.balloonstat.aftercast.ui
+
+import android.content.Context
+import android.view.Gravity
+import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import com.balloonstat.aftercast.R
+
+/** 下部タブ（ホーム／購読／ライブラリ）。探索機能は付けない。 */
+fun bottomNav(context: Context, palette: Palette, controller: Controller): View {
+    val state = controller.state
+    val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(palette.navBg)
+    }
+    root.addView(
+        View(context).apply {
+            setBackgroundColor(palette.border)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxOf(1, palette.dp(context, 1) / 2)
+            )
+        }
+    )
+
+    val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(
+            palette.dp(context, 12), palette.dp(context, 8),
+            palette.dp(context, 12), palette.dp(context, 10)
+        )
+    }
+
+    val items = listOf(
+        Tab.HOME to R.drawable.ic_home,
+        Tab.SUBSCRIBE to R.drawable.ic_rss,
+        Tab.LIBRARY to R.drawable.ic_library
+    )
+    items.forEach { (tab, iconRes) ->
+        val selected = state.tab == tab && state.screen == Screen.TAB
+        val item = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            isFocusable = true
+            contentDescription = tab.label
+            setOnClickListener { controller.showTab(tab) }
+        }
+
+        // 選択中のアイコンには薄い青の丸みのある背景を付ける
+        val iconHolder = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            if (selected) background = rounded(palette.blueSoft, 16, context, palette)
+            setPadding(
+                palette.dp(context, 20), palette.dp(context, 4),
+                palette.dp(context, 20), palette.dp(context, 4)
+            )
+        }
+        val icon = ImageView(context).apply {
+            setImageResource(iconRes)
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                if (selected) palette.blue else palette.muted
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                palette.dp(context, 24), palette.dp(context, 24)
+            )
+        }
+        iconHolder.addView(icon)
+        item.addView(iconHolder)
+
+        val label = textView(
+            context, palette,
+            tab.label,
+            12f,
+            if (selected) palette.blue else palette.muted,
+            bold = selected,
+            medium = !selected
+        )
+        label.setPadding(0, palette.dp(context, 4), 0, 0)
+        item.addView(label)
+
+        row.addView(
+            item,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+    }
+    root.addView(row)
+    return root
+}

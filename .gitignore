@@ -6,6 +6,7 @@ design/reference-*.webp
 
 # Androidビルド生成物
 *.apk
+*.apk.idsig
 *.aab
 build/
 .gradle/
