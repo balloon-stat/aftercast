@@ -1,8 +1,6 @@
 package com.balloonstat.aftercast.ui
 
 import android.content.Context
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -11,11 +9,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.balloonstat.aftercast.R
-import com.balloonstat.aftercast.data.SampleData
-import com.balloonstat.aftercast.model.Candidate
+import com.balloonstat.aftercast.model.ParsedFeed
 import com.balloonstat.aftercast.model.Priority
 import com.balloonstat.aftercast.model.Show
-import java.net.URI
 
 /**
  * 購読タブ。購読中の番組を3列タイルで並べ、最後に追加アイコンを置く。
@@ -27,8 +23,22 @@ fun subscribeScreen(context: Context, palette: Palette, controller: Controller):
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(palette.bg)
     }
-    root.addView(tabHeader(context, palette, "購読") {
-        controller.toast("メニューは今後の段階で用意します")
+    root.addView(tabHeader(context, palette, "購読") { anchor ->
+        showPopupMenu(
+            anchor, palette,
+            listOf(
+                "フィードの更新" to {
+                    if (state.subscribedShows.isEmpty()) {
+                        controller.toast("購読中の番組がありません")
+                    } else if (state.refreshing) {
+                        controller.toast("フィードを更新中です")
+                    } else {
+                        controller.toast("フィードを更新しています")
+                        state.refreshAllFeeds(notify = true)
+                    }
+                }
+            )
+        )
     })
 
     val scroll = ScrollView(context).apply { isFillViewport = true }
@@ -40,7 +50,7 @@ fun subscribeScreen(context: Context, palette: Palette, controller: Controller):
         )
     }
 
-    val subscribed = state.shows.filter { state.subscribedIds.contains(it.id) }
+    val subscribed = state.subscribedShows
     val heading = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -188,8 +198,8 @@ private fun addTile(context: Context, palette: Palette, controller: Controller):
 }
 
 /**
- * 番組追加シート（下から出る）。RSSのURLを入れると、そのフィードを候補として表示する。
- * 第1段階は試作動作で、実際のRSS取得は第2段階。
+ * 番組追加シート（下から出る）。RSSのURLを入れると実際にフィードを取得し、
+ * 番組の候補として表示する。候補の「購読」で保存する。
  */
 fun addShowSheet(context: Context, palette: Palette, controller: Controller): View {
     val state = controller.state
@@ -270,6 +280,8 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
         textSize = 15f
         background = null
         setSingleLine(true)
+        inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_VARIATION_URI
         setPadding(palette.dp(context, 10), palette.dp(context, 10), palette.dp(context, 6), palette.dp(context, 10))
     }
     inputRow.addView(
@@ -284,30 +296,36 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
         orientation = LinearLayout.VERTICAL
     }
 
-    fun renderCandidates() {
-        val query = input.text.toString().trim()
-        val candidates = candidatesFor(query)
-        candidateNote.text = when {
-            query.isEmpty() -> "RSSのURLを入力してください"
-            isUrlLike(query) -> "URLから候補を表示しています"
-            else -> "「$query」の候補です"
-        }
+    var fetching = false
+    fun showMessage(message: String) {
         candidateList.removeAllViews()
-        if (candidates.isEmpty()) {
-            val empty = textView(
-                context, palette,
-                "候補が見つかりませんでした。RSSのURLを入力してください。",
-                14f, palette.muted
-            )
-            empty.setPadding(0, palette.dp(context, 16), 0, palette.dp(context, 8))
-            candidateList.addView(empty)
-        } else {
-            candidates.forEach { candidate ->
-                candidateList.addView(
-                    candidateRow(context, palette, controller, candidate) {
-                        renderCandidates()
-                    }
-                )
+        val view = textView(context, palette, message, 14f, palette.muted).apply {
+            setLineSpacing(0f, 1.4f)
+            setPadding(0, palette.dp(context, 16), 0, palette.dp(context, 8))
+        }
+        candidateList.addView(view)
+    }
+
+    fun fetchCandidate() {
+        if (fetching) return
+        val query = input.text.toString().trim()
+        if (query.isEmpty()) {
+            candidateNote.text = "RSSのURLを入力してください"
+            showMessage("RSSのURLを入力して「候補を表示」を押してください。")
+            return
+        }
+        fetching = true
+        candidateNote.text = "フィードを取得しています"
+        showMessage("フィードを取得しています…")
+        state.fetchCandidate(query) { feed, error ->
+            fetching = false
+            if (feed == null) {
+                candidateNote.text = "取得できませんでした"
+                showMessage(error ?: "フィードを取得できませんでした。URLを確認してください。")
+            } else {
+                candidateNote.text = "エピソード${feed.episodes.size}件"
+                candidateList.removeAllViews()
+                candidateList.addView(candidateRow(context, palette, controller, feed))
             }
         }
     }
@@ -319,7 +337,7 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
             palette.dp(context, 14), palette.dp(context, 9)
         )
         isClickable = true
-        setOnClickListener { renderCandidates() }
+        setOnClickListener { fetchCandidate() }
     }
     inputRow.addView(showButton)
     sheet.addView(inputRow)
@@ -336,6 +354,7 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
     candidateHeading.addView(candidateNote)
     sheet.addView(candidateHeading)
     sheet.addView(candidateList)
+    showMessage("RSSのURLを入力して「候補を表示」を押してください。")
 
     val note = textView(
         context, palette,
@@ -346,15 +365,6 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
         setPadding(0, palette.dp(context, 16), 0, 0)
     }
     sheet.addView(note)
-
-    input.addTextChangedListener(object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-        override fun afterTextChanged(s: Editable?) {
-            renderCandidates()
-        }
-    })
-    renderCandidates()
 
     overlay.addView(
         sheet,
@@ -367,109 +377,72 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
     return overlay
 }
 
-private fun isUrlLike(query: String): Boolean =
-    query.startsWith("http://", ignoreCase = true) ||
-        query.startsWith("https://", ignoreCase = true) ||
-        query.contains(".xml") ||
-        query.contains("/feed")
-
-private fun candidatesFor(query: String): List<Candidate> {
-    if (query.isEmpty()) return SampleData.candidateCatalog.take(3)
-    if (isUrlLike(query)) {
-        val host = try {
-            URI(query).host ?: "RSSフィード"
-        } catch (e: Exception) {
-            "RSSフィード"
-        }
-        return listOf(
-            Candidate(
-                id = "url:$query",
-                title = "入力したRSSフィード",
-                publisher = host,
-                description = query,
-                artLabel = "RSS",
-                artStart = 0xFF1557B0.toInt(),
-                artEnd = 0xFF7BAAF7.toInt(),
-                keywords = query
-            )
-        )
-    }
-    val normalized = query.lowercase()
-    return SampleData.candidateCatalog.filter { candidate ->
-        "${candidate.title} ${candidate.publisher} ${candidate.description} ${candidate.keywords}"
-            .lowercase()
-            .contains(normalized)
-    }
-}
-
+/** 取得したフィードの候補行。「購読」で保存する。 */
 private fun candidateRow(
     context: Context,
     palette: Palette,
     controller: Controller,
-    candidate: Candidate,
-    onAdded: () -> Unit
+    feed: ParsedFeed
 ): View {
     val state = controller.state
-    val added = state.subscribedIds.contains(candidate.id)
+    val show = feed.show
+    val already = state.shows.firstOrNull { it.id == show.id }?.subscribed == true
 
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, palette.dp(context, 10), 0, palette.dp(context, 10))
     }
-    val artShow = Show(
-        id = candidate.id,
-        title = candidate.title,
-        publisher = candidate.publisher,
-        description = candidate.description,
-        artLabel = candidate.artLabel,
-        artStart = candidate.artStart,
-        artEnd = candidate.artEnd
-    )
     row.addView(
-        artwork(context, palette, artShow, 52, label = candidate.artLabel, labelSizeSp = 11f, radiusDp = 10)
+        artwork(context, palette, show, 52, labelSizeSp = 11f, radiusDp = 10)
     )
 
     val copy = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(palette.dp(context, 14), 0, palette.dp(context, 10), 0)
     }
-    copy.addView(textView(context, palette, candidate.title, 15f, palette.text, medium = true))
-    val sub = textView(
-        context, palette,
-        "${candidate.publisher} ・ ${candidate.description}",
-        13f, palette.muted
-    ).apply {
-        maxLines = 2
-        ellipsize = android.text.TextUtils.TruncateAt.END
-        setLineSpacing(0f, 1.3f)
-        setPadding(0, palette.dp(context, 4), 0, 0)
+    copy.addView(
+        textView(context, palette, show.title, 15f, palette.text, medium = true).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+    )
+    val subText = listOf(show.publisher, show.description)
+        .filter { it.isNotBlank() }.joinToString(" ・ ")
+    if (subText.isNotBlank()) {
+        val sub = textView(context, palette, subText, 13f, palette.muted).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1.3f)
+            setPadding(0, palette.dp(context, 4), 0, 0)
+        }
+        copy.addView(sub)
     }
-    copy.addView(sub)
     row.addView(copy, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
     val button = textView(
         context, palette,
-        if (added) "購読中" else "購読",
+        if (already) "購読中" else "購読",
         14f,
-        if (added) palette.muted else palette.blue,
+        if (already) palette.muted else palette.blue,
         bold = true
     ).apply {
         background = roundedBorder(
             palette.bg,
-            if (added) palette.border else palette.blue,
+            if (already) palette.border else palette.blue,
             18, context, palette
         )
         setPadding(
             palette.dp(context, 16), palette.dp(context, 8),
             palette.dp(context, 16), palette.dp(context, 8)
         )
-        isClickable = !added
-        if (!added) {
+        isClickable = !already
+        if (!already) {
             setOnClickListener {
-                state.addCandidate(candidate)
-                controller.toast("「${candidate.title}」を購読しました（仮）")
-                onAdded()
+                state.subscribe(feed)
+                state.addSheetOpen = false
+                controller.toast("「${show.title}」を購読しました")
+                controller.refresh()
             }
         }
     }

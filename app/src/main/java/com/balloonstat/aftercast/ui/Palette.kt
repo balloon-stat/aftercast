@@ -1,37 +1,46 @@
 package com.balloonstat.aftercast.ui
 
 import android.content.Context
-import android.content.res.Configuration
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.balloonstat.aftercast.data.ArtworkCache
 import com.balloonstat.aftercast.model.Show
 
 /**
  * 色と寸法。design/prototype.css の変数（白基調・青アクセント）に合わせる。
- * ダークテーマは端末の設定に追従する。
+ * 背景は白系に固定し、端末のダークテーマには追従しない
+ * （2026-12-17、実機確認で黒背景だと分かりにくいため）。
  */
 class Palette(context: Context) {
 
-    val dark: Boolean =
-        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-
-    val bg: Int = if (dark) 0xFF131314.toInt() else 0xFFFFFFFF.toInt()
-    val surface2: Int = if (dark) 0xFF282A2C.toInt() else 0xFFF8F9FA.toInt()
-    val text: Int = if (dark) 0xFFE3E3E3.toInt() else 0xFF202124.toInt()
-    val muted: Int = if (dark) 0xFFC4C7C5.toInt() else 0xFF5F6368.toInt()
-    val faint: Int = if (dark) 0xFF9AA0A6.toInt() else 0xFF80868B.toInt()
-    val border: Int = if (dark) 0xFF3C4043.toInt() else 0xFFE0E3E7.toInt()
-    val blue: Int = if (dark) 0xFFA8C7FA.toInt() else 0xFF0B57D0.toInt()
-    val blueSoft: Int = if (dark) 0xFF004A77.toInt() else 0xFFD3E3FD.toInt()
-    val blueSoftBg: Int = if (dark) 0xFF1F2A3A.toInt() else 0xFFE8F0FE.toInt()
-    val navBg: Int = if (dark) 0xFF202124.toInt() else 0xFFEDF2F7.toInt()
-    val onBlue: Int = if (dark) 0xFF062E6F.toInt() else 0xFFFFFFFF.toInt()
+    val bg: Int = 0xFFFFFFFF.toInt()
+    val surface2: Int = 0xFFF8F9FA.toInt()
+    /** ミニプレイヤーの背景（下部タブと同じ薄い青）。文字は黒系、再生アイコンは青。 */
+    val miniBg: Int = 0xFFEDF2F7.toInt()
+    val miniText: Int = 0xFF202124.toInt()
+    val miniMuted: Int = 0xFF5F6368.toInt()
+    /** ミニプレイヤーの進み具合バーの地（薄い青）。 */
+    val miniTrack: Int = 0xFFD3E3FD.toInt()
+    /** カード下部の時間つき再生ボタンの枠線（薄めの灰色）。 */
+    val pillBorder: Int = 0xFFBDC1C6.toInt()
+    val text: Int = 0xFF202124.toInt()
+    val muted: Int = 0xFF5F6368.toInt()
+    val faint: Int = 0xFF80868B.toInt()
+    val border: Int = 0xFFDADCE0.toInt()
+    val blue: Int = 0xFF0B57D0.toInt()
+    val blueSoft: Int = 0xFFD3E3FD.toInt()
+    val blueSoftBg: Int = 0xFFE8F0FE.toInt()
+    val navBg: Int = 0xFFEDF2F7.toInt()
+    val onBlue: Int = 0xFFFFFFFF.toInt()
     val scrim: Int = 0x66000000
 
     fun dp(context: Context, value: Int): Int =
@@ -89,8 +98,8 @@ fun textView(
 }
 
 /**
- * 番組アートワーク（仮）。グラデーションの角丸四角に番組名の文字を入れる。
- * 第2段階でRSSのアートワーク画像に置き換える。
+ * 番組アートワーク。RSSのアートワーク画像があればそれを表示し、
+ * 無い・取得できないときはグラデーションの角丸四角に番組名の文字を入れる。
  */
 fun artwork(
     context: Context,
@@ -125,11 +134,40 @@ fun artwork(
             setMargins(pad, pad, pad, pad)
         }
     )
+    if (show.artworkUrl.isNotBlank()) {
+        val image = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            // 角丸に切り抜く
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(
+                        0, 0, view.width, view.height,
+                        palette.dp(context, radiusDp).toFloat()
+                    )
+                }
+            }
+            clipToOutline = true
+        }
+        frame.addView(
+            image,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        ArtworkCache.load(context, show.artworkUrl) { bitmap ->
+            image.setImageBitmap(bitmap)
+        }
+    }
     return frame
 }
 
-/** 秒を「分:秒」に整える。 */
+/** 秒を「分:秒」（1時間以上は「時:分:秒」）に整える。 */
 fun formatTime(totalSec: Int): String {
     val clamped = maxOf(0, totalSec)
-    return "%d:%02d".format(clamped / 60, clamped % 60)
+    return if (clamped >= 3600) {
+        "%d:%02d:%02d".format(clamped / 3600, (clamped % 3600) / 60, clamped % 60)
+    } else {
+        "%d:%02d".format(clamped / 60, clamped % 60)
+    }
 }

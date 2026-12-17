@@ -6,21 +6,37 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.balloonstat.aftercast.R
-import com.balloonstat.aftercast.data.SampleData
 import com.balloonstat.aftercast.model.Episode
 import com.balloonstat.aftercast.model.PlayState
 
 /**
  * ホーム。ヘッダーの下からすぐエピソード一覧が始まる
  * （「購読中」の行や大きなアートワークは置かない）。
+ * 購読中番組のエピソードを新しい順に表示する。
+ * 右上のメニューを開き、「フィードの更新」を選んだときだけ更新する。
  */
 fun homeScreen(context: Context, palette: Palette, controller: Controller): View {
+    val state = controller.state
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(palette.bg)
     }
-    root.addView(tabHeader(context, palette, "ホーム") {
-        controller.toast("メニューは今後の段階で用意します")
+    root.addView(tabHeader(context, palette, "ホーム") { anchor ->
+        showPopupMenu(
+            anchor, palette,
+            listOf(
+                "フィードの更新" to {
+                    if (state.subscribedShows.isEmpty()) {
+                        controller.toast("購読中の番組がありません")
+                    } else if (state.refreshing) {
+                        controller.toast("フィードを更新中です")
+                    } else {
+                        controller.toast("フィードを更新しています")
+                        state.refreshAllFeeds(notify = true)
+                    }
+                }
+            )
+        )
     })
 
     val scroll = ScrollView(context).apply {
@@ -30,7 +46,10 @@ fun homeScreen(context: Context, palette: Palette, controller: Controller): View
         orientation = LinearLayout.VERTICAL
         setPadding(0, palette.dp(context, 4), 0, palette.dp(context, 16))
     }
-    SampleData.homeEpisodes.forEach { episode ->
+    if (state.homeEpisodes.isEmpty()) {
+        list.addView(emptyHome(context, palette, controller))
+    }
+    state.homeEpisodes.forEach { episode ->
         list.addView(homeEpisodeRow(context, palette, controller, episode))
         list.addView(divider(context, palette))
     }
@@ -42,6 +61,47 @@ fun homeScreen(context: Context, palette: Palette, controller: Controller): View
         )
     )
     return root
+}
+
+/** 購読がまだ無いときの案内。 */
+private fun emptyHome(context: Context, palette: Palette, controller: Controller): View {
+    val box = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(
+            palette.dp(context, 32), palette.dp(context, 64),
+            palette.dp(context, 32), palette.dp(context, 32)
+        )
+    }
+    box.addView(
+        textView(context, palette, "まだ購読している番組がありません", 16f, palette.text, medium = true)
+            .apply { gravity = Gravity.CENTER }
+    )
+    val note = textView(
+        context, palette,
+        "購読タブの追加アイコンから、RSSのURLを入れて番組を購読してください。",
+        14f, palette.muted
+    ).apply {
+        gravity = Gravity.CENTER
+        setLineSpacing(0f, 1.4f)
+        setPadding(0, palette.dp(context, 12), 0, 0)
+    }
+    box.addView(note)
+    val button = textView(context, palette, "購読タブへ", 15f, palette.onBlue, bold = true).apply {
+        background = rounded(palette.blue, 22, context, palette)
+        setPadding(
+            palette.dp(context, 24), palette.dp(context, 11),
+            palette.dp(context, 24), palette.dp(context, 11)
+        )
+        isClickable = true
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = palette.dp(context, 20) }
+        setOnClickListener { controller.showTab(Tab.SUBSCRIBE) }
+    }
+    box.addView(button)
+    return box
 }
 
 fun divider(context: Context, palette: Palette): View = View(context).apply {
@@ -57,7 +117,7 @@ fun divider(context: Context, palette: Palette): View = View(context).apply {
 
 /**
  * ホームのエピソード行。
- * 状態はバッジなし：途中は進み具合バー＋「残り○分」、
+ * 状態はバッジなし：途中は再生ボタンの「残り○分」表示だけ（進み具合バーは置かない）、
  * 再生済みは行全体を薄く、新着・未再生はデフォルト表示。
  */
 private fun homeEpisodeRow(
@@ -67,8 +127,9 @@ private fun homeEpisodeRow(
     episode: Episode
 ): View {
     val state = controller.state
-    val show = state.showById(episode.showId)
+    val show = state.showById(episode.showId) ?: return View(context)
     val played = episode.playState == PlayState.PLAYED
+    val isCurrent = state.isCurrentEpisode(episode)
 
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -76,7 +137,7 @@ private fun homeEpisodeRow(
             palette.dp(context, 20), palette.dp(context, 16),
             palette.dp(context, 20), palette.dp(context, 12)
         )
-        alpha = if (played) 0.55f else 1f
+        alpha = if (played && !isCurrent) 0.55f else 1f
         isClickable = true
         setOnClickListener { controller.openShow(show) }
     }
@@ -94,7 +155,12 @@ private fun homeEpisodeRow(
         orientation = LinearLayout.VERTICAL
         setPadding(palette.dp(context, 12), 0, 0, 0)
     }
-    headerCopy.addView(textView(context, palette, show.title, 15f, palette.text, medium = true))
+    headerCopy.addView(
+        textView(context, palette, show.title, 15f, palette.text, medium = true).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+    )
     val date = textView(context, palette, episode.dateLabel, 12f, palette.muted)
     date.setPadding(0, palette.dp(context, 3), 0, 0)
     headerCopy.addView(date)
@@ -107,24 +173,14 @@ private fun homeEpisodeRow(
         setPadding(0, palette.dp(context, 12), 0, 0)
     }
     row.addView(title)
-    val description = textView(context, palette, episode.description, 14f, palette.muted).apply {
-        setLineSpacing(0f, 1.35f)
-        maxLines = 2
-        ellipsize = android.text.TextUtils.TruncateAt.END
-        setPadding(0, palette.dp(context, 6), 0, 0)
-    }
-    row.addView(description)
-
-    // 途中のエピソードの進み具合
-    if (episode.playState == PlayState.IN_PROGRESS) {
-        val progress = ProgressLineView(context, palette.border, palette.blue).apply {
-            fraction = episode.progress
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                palette.dp(context, 3)
-            ).apply { topMargin = palette.dp(context, 12) }
+    if (episode.description.isNotBlank()) {
+        val description = textView(context, palette, episode.description, 14f, palette.muted).apply {
+            setLineSpacing(0f, 1.35f)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, palette.dp(context, 6), 0, 0)
         }
-        row.addView(progress)
+        row.addView(description)
     }
 
     // 操作行：時間つき再生ボタン、キュー、ダウンロード、その他
@@ -146,7 +202,7 @@ private fun homeEpisodeRow(
             if (inQueue) palette.blue else palette.muted,
             if (inQueue) "キューに追加済み" else "キューに追加"
         ) {
-            if (inQueue) state.queuedIds.remove(episode.id) else state.queuedIds.add(episode.id)
+            state.toggleQueue(episode)
             controller.refresh()
         }
     )
@@ -160,11 +216,7 @@ private fun homeEpisodeRow(
             if (downloaded) "ダウンロード済み" else "ダウンロード",
             leftMarginDp = 4
         ) {
-            if (downloaded) {
-                state.downloadedIds.remove(episode.id)
-            } else {
-                state.downloadedIds.add(episode.id)
-            }
+            state.toggleDownloaded(episode)
             controller.refresh()
         }
     )
@@ -197,7 +249,7 @@ fun playPill(
     val pill = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = roundedBorder(palette.bg, palette.border, 22, context, palette)
+        background = roundedBorder(palette.bg, palette.pillBorder, 22, context, palette)
         setPadding(
             palette.dp(context, 15), palette.dp(context, 11),
             palette.dp(context, 17), palette.dp(context, 11)
@@ -219,8 +271,15 @@ fun playPill(
     }
     pill.addView(icon)
     val label = when {
-        episode.playState == PlayState.IN_PROGRESS -> "残り${episode.remainingMin}分"
-        else -> "${episode.durationMin}分"
+        isCurrent && state.isBuffering -> "読み込み中"
+        isCurrent && state.durationSec > 0 -> {
+            val remaining = maxOf(1, (state.durationSec - state.positionSec + 59) / 60)
+            "残り${remaining}分"
+        }
+        episode.playState == PlayState.IN_PROGRESS && episode.remainingMin > 0 ->
+            "残り${episode.remainingMin}分"
+        episode.durationMin > 0 -> "${episode.durationMin}分"
+        else -> "再生"
     }
     val labelView = textView(context, palette, label, 14f, palette.blue, medium = true)
     labelView.setPadding(palette.dp(context, 7), 0, 0, 0)

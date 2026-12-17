@@ -1,5 +1,9 @@
 package com.balloonstat.aftercast.model
 
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
 /** 番組ごとの優先順位。ライブラリのMP3は常に一番下（この列挙には含めない）。 */
 enum class Priority(val label: String) {
     HIGHEST("最優先"),
@@ -15,56 +19,87 @@ enum class PlayState {
 }
 
 /**
- * 購読番組。
- * artStart / artEnd は仮アートワークのグラデーション色（ARGB）。
- * 第2段階でRSSのアートワーク画像に置き換える。
+ * 購読番組。id はフィードURLそのもの。
+ * artStart / artEnd はアートワーク画像が無いときの仮グラデーション色（ARGB）。
+ * artworkUrl があればそちらの画像を表示する。
  */
 data class Show(
     val id: String,
+    val feedUrl: String,
     val title: String,
     val publisher: String,
     val description: String,
-    val artLabel: String,
-    val artStart: Int,
-    val artEnd: Int,
+    val artworkUrl: String = "",
+    val artLabel: String = title,
+    val artStart: Int = 0xFF1557B0.toInt(),
+    val artEnd: Int = 0xFF7BAAF7.toInt(),
     val priority: Priority = Priority.NORMAL,
+    val subscribed: Boolean = true,
 )
 
-/** エピソード。durationSec / positionSec は秒。 */
+/** エピソード。durationSec / positionSec は秒、publishedAt は epoch ミリ秒。 */
 data class Episode(
     val id: String,
     val showId: String,
+    val guid: String,
     val title: String,
     val description: String,
-    val dateLabel: String,
-    val dayLabel: String,
-    val monthLabel: String,
-    val durationSec: Int,
+    val audioUrl: String,
+    val artworkUrl: String = "",
+    val publishedAt: Long = 0L,
+    val durationSec: Int = 0,
     val positionSec: Int = 0,
     val playState: PlayState = PlayState.UNPLAYED,
     val inQueue: Boolean = false,
     val downloaded: Boolean = false,
 ) {
-    val remainingMin: Int get() = maxOf(1, (durationSec - positionSec + 59) / 60)
-    val durationMin: Int get() = maxOf(1, (durationSec + 59) / 60)
+    val remainingMin: Int
+        get() = if (durationSec <= 0) 0 else maxOf(1, (durationSec - positionSec + 59) / 60)
+    val durationMin: Int
+        get() = if (durationSec <= 0) 0 else maxOf(1, (durationSec + 59) / 60)
     val progress: Float
         get() = if (durationSec <= 0) 0f else positionSec.toFloat() / durationSec
+
+    /** ホームの日付表示（今日／昨日／M月d日）。 */
+    val dateLabel: String get() = dateLabelOf(publishedAt)
+    val dayLabel: String get() = dayLabelOf(publishedAt)
+    val monthLabel: String get() = monthLabelOf(publishedAt)
 }
 
-/** ライブラリのMP3ファイル（第4段階でフォルダから読む。第1段階は仮データ）。 */
+private fun calendarOf(millis: Long): Calendar =
+    Calendar.getInstance().apply { timeInMillis = millis }
+
+fun dateLabelOf(millis: Long): String {
+    if (millis <= 0L) return ""
+    val cal = calendarOf(millis)
+    val today = Calendar.getInstance()
+    val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+    fun sameDay(a: Calendar, b: Calendar): Boolean =
+        a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+            a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+    return when {
+        sameDay(cal, today) -> "今日"
+        sameDay(cal, yesterday) -> "昨日"
+        cal.get(Calendar.YEAR) == today.get(Calendar.YEAR) ->
+            SimpleDateFormat("M月d日", Locale.JAPAN).format(cal.time)
+        else -> SimpleDateFormat("yyyy年M月d日", Locale.JAPAN).format(cal.time)
+    }
+}
+
+fun dayLabelOf(millis: Long): String =
+    if (millis <= 0L) "" else calendarOf(millis).get(Calendar.DAY_OF_MONTH).toString()
+
+fun monthLabelOf(millis: Long): String =
+    if (millis <= 0L) "" else "${calendarOf(millis).get(Calendar.MONTH) + 1}月"
+
+/** ライブラリのMP3ファイル（第4段階でフォルダから読む。今は仮データ）。 */
 data class LocalFile(
     val name: String,
     val durationSec: Int,
 )
 
-/** 購読追加の候補（第1段階は仮カタログと、入力URLから作る候補）。 */
-data class Candidate(
-    val id: String,
-    val title: String,
-    val publisher: String,
-    val description: String,
-    val artLabel: String,
-    val artStart: Int,
-    val artEnd: Int,
-    val keywords: String = "",
+/** フィード取得結果（購読前の候補表示と保存に使う）。 */
+data class ParsedFeed(
+    val show: Show,
+    val episodes: List<Episode>,
 )

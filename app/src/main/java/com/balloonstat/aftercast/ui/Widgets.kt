@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 
 /** アイコンだけのボタン（48dpのタップ範囲に24dpのアイコン）。 */
 fun iconButton(
@@ -17,7 +18,7 @@ fun iconButton(
     iconRes: Int,
     tint: Int,
     contentDescription: String,
-    onClick: () -> Unit
+    onClick: (View) -> Unit
 ): FrameLayout {
     val size = palette.dp(context, 48)
     val frame = FrameLayout(context).apply {
@@ -25,7 +26,7 @@ fun iconButton(
         isClickable = true
         isFocusable = true
         this.contentDescription = contentDescription
-        setOnClickListener { onClick() }
+        setOnClickListener { onClick(this) }
     }
     val icon = ImageView(context).apply {
         setImageResource(iconRes)
@@ -76,7 +77,7 @@ fun tabHeader(
     context: Context,
     palette: Palette,
     title: String,
-    onMenu: () -> Unit
+    onMenu: (View) -> Unit
 ): LinearLayout {
     val header = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -105,7 +106,49 @@ fun tabHeader(
     return header
 }
 
-/** 進み具合の細いバー（途中のエピソード、ミニプレイヤー下端）。 */
+/**
+ * メニューボタンの下に出る小さなメニュー。
+ * 項目を選んだときだけ処理を行う（押しただけで実行しない）。
+ */
+fun showPopupMenu(
+    anchor: View,
+    palette: Palette,
+    items: List<Pair<String, () -> Unit>>
+) {
+    val context = anchor.context
+    val content = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBorder(palette.bg, palette.border, 12, context, palette)
+        setPadding(0, palette.dp(context, 6), 0, palette.dp(context, 6))
+    }
+    val popup = PopupWindow(
+        content,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        true
+    ).apply {
+        isOutsideTouchable = true
+        elevation = palette.dp(context, 8).toFloat()
+    }
+    items.forEach { (label, action) ->
+        val item = textView(context, palette, label, 16f, palette.text).apply {
+            setPadding(
+                palette.dp(context, 20), palette.dp(context, 14),
+                palette.dp(context, 32), palette.dp(context, 14)
+            )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                popup.dismiss()
+                action()
+            }
+        }
+        content.addView(item)
+    }
+    popup.showAsDropDown(anchor, 0, 0, Gravity.END)
+}
+
+/** 進み具合の細いバー（ミニプレイヤー下端）。 */
 class ProgressLineView(
     context: Context,
     private val trackColor: Int,

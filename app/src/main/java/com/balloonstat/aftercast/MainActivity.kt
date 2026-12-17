@@ -2,6 +2,8 @@ package com.balloonstat.aftercast
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -22,17 +24,19 @@ import com.balloonstat.aftercast.ui.showScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
 
 /**
- * aftercast 第1段階：画面の骨組み。
+ * aftercast 第2段階：購読と再生。
  *
- * ホーム／購読／ライブラリの3タブ、番組詳細、再生画面、ミニプレイヤーを
- * 仮データで表示し、画面遷移と見た目を確認できるようにする。
- * 実際の再生・RSS取得・保存は第2段階以降。
+ * RSSのURLで購読して保存し、ホームと番組詳細に実データのエピソード一覧を表示、
+ * ストリーミング再生と再生位置の保存・再開を行う。
+ * バックグラウンド再生・通知・Bluetooth操作は第5段階。
+ * 画面を離れても、アプリのプロセスが生きている間は再生が続く。
  *
  * 再生画面ではミニプレイヤーと下部タブを隠す。
  */
 class MainActivity : Activity(), Controller {
 
-    override val state: AppState = AppState()
+    override lateinit var state: AppState
+        private set
 
     private lateinit var palette: Palette
     private lateinit var root: FrameLayout
@@ -44,8 +48,20 @@ class MainActivity : Activity(), Controller {
     // 番組詳細・再生画面から戻る先のタブ
     private var returnTab: Tab = Tab.HOME
 
+    private val handler = Handler(Looper.getMainLooper())
+
+    // 再生位置の定期保存（5秒ごと。ポーリングではなく保存だけ）
+    private val saveTicker = object : Runnable {
+        override fun run() {
+            if (state.isPlaying) state.saveCurrentPosition()
+            handler.postDelayed(this, 5_000)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 画面回転などで作り直されても再生と状態を保つ
+        state = sharedState ?: AppState(this).also { sharedState = it }
         palette = Palette(this)
 
         root = FrameLayout(this)
@@ -83,7 +99,34 @@ class MainActivity : Activity(), Controller {
         )
 
         setContentView(root)
+
+        state.onChanged = { if (!isFinishing) refresh() }
+        state.onToast = { message -> toast(message) }
         refresh()
+
+        // 起動時に購読フィードを一度だけ更新する（ポーリングはしない）
+        if (!startupRefreshDone) {
+            startupRefreshDone = true
+            state.refreshAllFeeds(notify = false)
+        }
+        handler.post(saveTicker)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        state.saveCurrentPosition()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(saveTicker)
+        if (isFinishing) {
+            // アプリを閉じるときは位置を保存して止める
+            state.saveCurrentPosition()
+            state.player.stop()
+            sharedState = null
+            startupRefreshDone = false
+        }
+        super.onDestroy()
     }
 
     override fun refresh() {
@@ -93,10 +136,15 @@ class MainActivity : Activity(), Controller {
                 Tab.SUBSCRIBE -> subscribeScreen(this, palette, this)
                 Tab.LIBRARY -> libraryScreen(this, palette, this)
             }
-            Screen.SHOW -> showScreen(
-                this, palette, this,
-                state.currentShow ?: state.shows[0]
-            )
+            Screen.SHOW -> {
+                val show = state.currentShow ?: state.shows.firstOrNull()
+                if (show == null) {
+                    state.screen = Screen.TAB
+                    homeScreen(this, palette, this)
+                } else {
+                    showScreen(this, palette, this, show)
+                }
+            }
             Screen.PLAYER -> playerScreen(this, palette, this)
         }
         contentHolder.removeAllViews()
@@ -108,23 +156,31 @@ class MainActivity : Activity(), Controller {
             )
         )
 
-        // 再生画面ではミニプレイヤーと下部タブを隠す
+        // 再生画面ではミニプレイヤーと下部タブを隠す。
+        // 聞くものが何も無いときはミニプレイヤー自体を出さない。
         val showChrome = state.screen != Screen.PLAYER
-        miniHolder.visibility = if (showChrome) View.VISIBLE else View.GONE
+        miniHolder.visibility =
+            if (showChrome && state.hasCurrent) View.VISIBLE else View.GONE
         navHolder.visibility = if (showChrome) View.VISIBLE else View.GONE
         if (showChrome) {
             miniHolder.removeAllViews()
-            miniHolder.addView(miniPlayer(this, palette, this))
+            if (state.hasCurrent) {
+                miniHolder.addView(miniPlayer(this, palette, this))
+            }
             navHolder.removeAllViews()
             navHolder.addView(bottomNav(this, palette, this))
         }
 
-        sheetHolder.removeAllViews()
-        if (state.addSheetOpen) {
+        // 追加シートは開いている間、入力内容を保つため描き直さない
+        val sheetOpen = state.addSheetOpen
+        val sheetShown = sheetHolder.visibility == View.VISIBLE && sheetHolder.childCount > 0
+        if (sheetOpen && !sheetShown) {
             sheetHolder.visibility = View.VISIBLE
+            sheetHolder.removeAllViews()
             sheetHolder.addView(addShowSheet(this, palette, this))
-        } else {
+        } else if (!sheetOpen) {
             sheetHolder.visibility = View.GONE
+            sheetHolder.removeAllViews()
         }
     }
 
@@ -170,5 +226,10 @@ class MainActivity : Activity(), Controller {
 
     override fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private var sharedState: AppState? = null
+        private var startupRefreshDone: Boolean = false
     }
 }

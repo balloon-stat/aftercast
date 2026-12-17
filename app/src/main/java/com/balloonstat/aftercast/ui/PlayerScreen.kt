@@ -15,7 +15,7 @@ import com.balloonstat.aftercast.R
  * 10秒戻る／再生・一時停止／30秒進む、スリープタイマー、
  * キュー・保存・共有・詳細、エピソードの説明。
  * この画面ではミニプレイヤーと下部タブを隠す（MainActivity側）。
- * 第1段階では実際の音声は出さず、位置と見た目だけが動く。
+ * 実際のストリーミング再生に連動する。
  */
 fun playerScreen(context: Context, palette: Palette, controller: Controller): View {
     val state = controller.state
@@ -117,13 +117,14 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    state.positionSec = progress
                     currentTime.text = formatTime(progress)
                 }
             }
 
             override fun onStartTrackingTouch(bar: SeekBar?) {}
-            override fun onStopTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                state.seekTo(progress)
+            }
         })
     }
     content.addView(seekBar)
@@ -139,9 +140,8 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         currentTime,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
-    timeRow.addView(
-        textView(context, palette, formatTime(state.durationSec), 13f, palette.muted)
-    )
+    val totalTime = textView(context, palette, formatTime(state.durationSec), 13f, palette.muted)
+    timeRow.addView(totalTime)
     content.addView(timeRow)
 
     // 操作列：再生速度、10秒戻る、再生／一時停止、30秒進む、スリープタイマー
@@ -168,14 +168,14 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         isClickable = true
         contentDescription = "再生速度"
         setOnClickListener {
-            state.speedIndex = (state.speedIndex + 1) % state.speeds.size
+            state.cycleSpeed()
             text = speedLabel()
         }
     }
     controls.addView(speedButton)
 
     controls.addView(skipButton(context, palette, R.drawable.ic_replay_10, "10秒戻る") {
-        state.positionSec = maxOf(0, state.positionSec - 10)
+        state.skipBy(-10)
         seekBar.progress = state.positionSec
         currentTime.text = formatTime(state.positionSec)
     })
@@ -208,7 +208,7 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     controls.addView(mainPlay)
 
     controls.addView(skipButton(context, palette, R.drawable.ic_forward_30, "30秒進む") {
-        state.positionSec = minOf(state.durationSec, state.positionSec + 30)
+        state.skipBy(30)
         seekBar.progress = state.positionSec
         currentTime.text = formatTime(state.positionSec)
     })
@@ -288,7 +288,8 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     val descriptionText = if (state.source == Source.LIBRARY) {
         "端末内のMP3ファイルです。ポッドキャストの待ちがないときに再生します。"
     } else {
-        state.currentEpisode.description
+        state.currentEpisode?.description?.ifBlank { "説明はありません。" }
+            ?: "説明はありません。"
     }
     val description = textView(context, palette, descriptionText, 14f, palette.muted).apply {
         setLineSpacing(0f, 1.45f)
@@ -296,6 +297,28 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     }
     descriptionBlock.addView(description)
     content.addView(descriptionBlock)
+
+    // 再生位置に合わせてシークバーと時間を更新する（表示中だけ）
+    val ticker = object : Runnable {
+        override fun run() {
+            if (!seekBar.isPressed) {
+                seekBar.max = maxOf(1, state.durationSec)
+                seekBar.progress = state.positionSec
+                currentTime.text = formatTime(state.positionSec)
+                totalTime.text = formatTime(state.durationSec)
+            }
+            seekBar.postDelayed(this, 500)
+        }
+    }
+    seekBar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            seekBar.post(ticker)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            seekBar.removeCallbacks(ticker)
+        }
+    })
 
     scroll.addView(content)
     root.addView(

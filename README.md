@@ -8,9 +8,10 @@
 
 ## 現在の状態
 
-第1段階「画面の骨組み」です。ホーム／購読／ライブラリの3タブ、
-番組詳細、再生画面、ミニプレイヤーを仮データで表示します。
-実際の再生・RSS取得・保存はまだ入っていません。
+第2段階「購読と再生」です。RSSのURLで購読して保存し、
+ホームと番組詳細に実データのエピソード一覧を表示します。
+ストリーミング再生、10秒戻る／30秒進む、シーク、再生速度、
+再生位置の保存と再開ができます。ライブラリはまだ仮データです。
 
 - 画面デザインと仕様：`design/README.md`
 - 開発予定：`PLAN.md`
@@ -25,7 +26,7 @@
 ./build.sh
 ```
 
-`aftercast-step1.apk` がプロジェクト直下に出力されます。
+`aftercast-step2.apk` がプロジェクト直下に出力されます。
 署名鍵 `aftercast.keystore` はプロジェクト直下に置きますが、Gitには入れません
 （同じ鍵で上書きインストールするため）。
 
@@ -33,7 +34,8 @@
 
 - `app/src/main/java/com/balloonstat/aftercast/MainActivity.kt`：画面切り替えの本体
 - `app/src/main/java/com/balloonstat/aftercast/model/`：番組・エピソードなどの型
-- `app/src/main/java/com/balloonstat/aftercast/data/`：仮データ
+- `app/src/main/java/com/balloonstat/aftercast/data/`：RSS取得・解析、SQLite保存、アートワークのキャッシュ
+- `app/src/main/java/com/balloonstat/aftercast/player/`：ストリーミング再生（MediaPlayer）
 - `app/src/main/java/com/balloonstat/aftercast/ui/`：各画面と共通部品
 - `app/src/main/res/`：アイコン、テーマ、文字列
 - `design/`：画面デザイン案（HTML試作）

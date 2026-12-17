@@ -9,45 +9,36 @@ import android.widget.LinearLayout
 import com.balloonstat.aftercast.R
 
 /**
- * ミニプレイヤー。画面幅いっぱいの平らなバーで、
- * 左に小さいアートワーク、中央にエピソード名と番組名、右に再生／一時停止だけ。
- * 下端に細い再生位置バーを置く。押すと再生画面へ移る。
+ * ミニプレイヤー（初期の形、2026-12-18に見本を承認）。
+ * 画面幅いっぱいの平らなバーで、背景は下部タブと同じ色。
+ * 左にアートワーク、中央にエピソード名と番組名、右に再生／一時停止だけを置き、
+ * 下端に細い進み具合バーを置く。
+ * バー自体を押すと再生画面へ移り、再生／一時停止を押したときは移らない。
  */
 fun miniPlayer(context: Context, palette: Palette, controller: Controller): View {
     val state = controller.state
     val show = state.currentArtShow
 
-    val root = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        setBackgroundColor(palette.bg)
-    }
-
-    // 上の境界線
-    root.addView(
-        View(context).apply {
-            setBackgroundColor(palette.border)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                maxOf(1, palette.dp(context, 1) / 2)
-            )
-        }
-    )
-
     val bar = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(
-            palette.dp(context, 12), palette.dp(context, 8),
-            palette.dp(context, 8), palette.dp(context, 8)
-        )
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(palette.miniBg)
         isClickable = true
         contentDescription = "再生画面を開く"
         setOnClickListener { controller.openPlayer() }
     }
 
+    val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(
+            palette.dp(context, 14), palette.dp(context, 10),
+            palette.dp(context, 8), palette.dp(context, 10)
+        )
+    }
+
     val shortLabel = show.artLabel.substringBefore("\n")
-    bar.addView(
-        artwork(context, palette, show, 44, label = shortLabel, labelSizeSp = 10f, radiusDp = 7)
+    row.addView(
+        artwork(context, palette, show, 56, label = shortLabel, labelSizeSp = 12f, radiusDp = 10)
     )
 
     val copy = LinearLayout(context).apply {
@@ -55,26 +46,30 @@ fun miniPlayer(context: Context, palette: Palette, controller: Controller): View
         setPadding(palette.dp(context, 12), 0, palette.dp(context, 8), 0)
     }
     copy.addView(
-        textView(context, palette, state.currentTitle, 15f, palette.text, medium = true).apply {
+        textView(context, palette, state.currentTitle, 17f, palette.miniText, medium = true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
     )
-    val showName = textView(context, palette, state.currentShowName, 13f, palette.muted).apply {
+    val showName = textView(
+        context, palette,
+        if (state.isBuffering) "読み込み中…" else state.currentShowName,
+        14f, palette.miniMuted
+    ).apply {
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
-        setPadding(0, palette.dp(context, 3), 0, 0)
+        setPadding(0, palette.dp(context, 4), 0, 0)
     }
     copy.addView(showName)
-    bar.addView(
+    row.addView(
         copy,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
 
-    // 再生／一時停止だけ
+    // 再生／一時停止（青いアイコンのみ、押しても再生画面へは移らない）
     val playButton = FrameLayout(context).apply {
         layoutParams = LinearLayout.LayoutParams(
-            palette.dp(context, 48), palette.dp(context, 48)
+            palette.dp(context, 60), palette.dp(context, 60)
         )
         isClickable = true
         isFocusable = true
@@ -86,22 +81,38 @@ fun miniPlayer(context: Context, palette: Palette, controller: Controller): View
     }
     val icon = ImageView(context).apply {
         setImageResource(if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-        imageTintList = android.content.res.ColorStateList.valueOf(palette.text)
+        imageTintList = android.content.res.ColorStateList.valueOf(palette.blue)
     }
-    val iconSize = palette.dp(context, 28)
+    val iconSize = palette.dp(context, 36)
     playButton.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
-    bar.addView(playButton)
+    row.addView(playButton)
 
-    root.addView(bar)
+    bar.addView(row)
 
-    // 下端の細い再生位置バー
-    val progress = ProgressLineView(context, palette.border, palette.blue).apply {
+    // 下端の進み具合バー（薄い青の地に青、再生中は位置に追随する）
+    val progress = ProgressLineView(context, palette.miniTrack, palette.blue).apply {
         fraction = state.progress
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            palette.dp(context, 2)
+            palette.dp(context, 3)
         )
     }
-    root.addView(progress)
-    return root
+    val ticker = object : Runnable {
+        override fun run() {
+            progress.fraction = state.progress
+            progress.postDelayed(this, 500)
+        }
+    }
+    progress.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            progress.post(ticker)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            progress.removeCallbacks(ticker)
+        }
+    })
+    bar.addView(progress)
+
+    return bar
 }
