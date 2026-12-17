@@ -12,8 +12,8 @@ import com.balloonstat.aftercast.model.LibraryFile
  * 音声の再生（MediaPlayer）。
  * ポッドキャストのエピソード（ストリーミング）と、ライブラリのファイル
  * （選んだフォルダ直下のMP3・m4a）の両方を、同じ仕組みで再生する。
- * バックグラウンド再生・通知・Bluetooth操作は第5段階のため、ここでは扱わない。
- * 画面を離れても、アプリのプロセスが生きている間は再生が続く。
+ * バックグラウンド再生・通知・メディアセッション・オーディオフォーカスは
+ * playback/PlaybackService が担い、ここは再生そのものだけを行う。
  */
 class PlayerController {
 
@@ -44,6 +44,9 @@ class PlayerController {
         private set
     var speed: Float = 1.0f
         private set
+
+    // 音量の倍率（短い割り込みで下げるダッキング用。1.0が通常）
+    private var volumeFactor: Float = 1.0f
 
     // ライブラリのファイルを読み直すとき（準備に失敗した後の再開など）に使う
     private var libraryContext: Context? = null
@@ -124,6 +127,7 @@ class PlayerController {
                 prepared = true
                 isBuffering = false
                 applySpeed(mp)
+                applyVolume(mp)
                 if (pendingSeekSec > 0) {
                     mp.seekTo(pendingSeekSec * 1000)
                 }
@@ -253,6 +257,20 @@ class PlayerController {
         player?.let { if (prepared) applySpeed(it) }
     }
 
+    /** 音量の倍率を変える（ダッキングで下げ、終わったら1.0に戻す）。 */
+    fun setVolume(factor: Float) {
+        volumeFactor = factor.coerceIn(0f, 1f)
+        player?.let { applyVolume(it) }
+    }
+
+    private fun applyVolume(mediaPlayer: MediaPlayer) {
+        try {
+            mediaPlayer.setVolume(volumeFactor, volumeFactor)
+        } catch (e: Exception) {
+            // 状態が変わっていたら何もしない
+        }
+    }
+
     private fun applySpeed(mediaPlayer: MediaPlayer) {
         try {
             mediaPlayer.playbackParams = PlaybackParams().setSpeed(speed)
@@ -261,8 +279,12 @@ class PlayerController {
         }
     }
 
-    /** 再生を止めて解放する（アプリを閉じるとき、フォルダを変えるときなど）。 */
+    /**
+     * 再生を止めて解放する（通知を消したとき、停止操作、フォルダを変えるときなど）。
+     * 止めた位置を覚えておき、次に再開したときはその位置から読み直す。
+     */
     fun stop() {
+        if (prepared) pendingSeekSec = positionSec
         releasePlayer()
         isPlaying = false
         isBuffering = false

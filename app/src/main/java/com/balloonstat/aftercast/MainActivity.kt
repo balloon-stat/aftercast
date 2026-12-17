@@ -1,7 +1,11 @@
 package com.balloonstat.aftercast
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -29,7 +33,7 @@ import com.balloonstat.aftercast.ui.showScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
 
 /**
- * aftercast 第4段階：ライブラリのMP3・m4a。
+ * aftercast 第5段階：バックグラウンド再生とBluetooth・車載操作。
  *
  * RSSのURLで購読して保存し、ホームと番組詳細に実データのエピソード一覧を表示、
  * ストリーミング再生と再生位置の保存・再開を行う。
@@ -37,8 +41,8 @@ import com.balloonstat.aftercast.ui.subscribeScreen
  * 最後まで聞いたら待ちの先頭へ自動で進む。待ち一覧は再生画面の「キュー」で見る。
  * ライブラリは選んだフォルダ直下のMP3・m4aを一番下の優先順位で再生し、
  * 待ちがなくなったら停止位置から上から順にループ再生する。
- * バックグラウンド再生・通知・Bluetooth操作は第5段階。
- * 画面を離れても、アプリのプロセスが生きている間は再生が続く。
+ * 画面を閉じても再生は続き、通知とメディアセッション（Bluetooth・車載操作）は
+ * playback/PlaybackService が担う。通知を押すと再生画面が開く。
  *
  * 再生画面ではミニプレイヤーと下部タブを隠す。
  */
@@ -99,8 +103,9 @@ class MainActivity : Activity(), Controller {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 画面回転などで作り直されても再生と状態を保つ
-        state = sharedState ?: AppState(this).also { sharedState = it }
+        // 画面回転などで作り直されても再生と状態を保つ。
+        // 状態は再生サービスと共有する（AppState.get）。
+        state = AppState.get(this)
         palette = Palette(this)
 
         root = FrameLayout(this)
@@ -142,6 +147,8 @@ class MainActivity : Activity(), Controller {
         state.onChanged = { if (!isFinishing) refresh() }
         state.onToast = { message -> toast(message) }
         refreshNow()
+        // 通知を押して開いた場合は再生画面を出す
+        handleOpenPlayerIntent(intent)
 
         // 起動時に購読フィードを一度だけ更新する（ポーリングはしない）
         if (!startupRefreshDone) {
@@ -156,16 +163,33 @@ class MainActivity : Activity(), Controller {
         state.saveCurrentPosition()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 通知を押して開いた場合は再生画面を出す
+        handleOpenPlayerIntent(intent)
+    }
+
+    /** 通知タップで開いたときに再生画面へ移る。 */
+    private fun handleOpenPlayerIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true &&
+            state.hasCurrent
+        ) {
+            openPlayer()
+        }
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(saveTicker)
         handler.removeCallbacks(refreshRunnable)
         refreshPending = false
         if (isFinishing) {
-            // アプリを閉じるときは位置を保存して止める
+            // 画面を閉じても再生は続ける（通知・メディアセッションはサービス側）。
+            // 位置を保存し、画面側の通知だけ外す。
             state.saveCurrentPosition()
-            state.player.stop()
-            sharedState = null
-            startupRefreshDone = false
+            state.lastNormalFinishAtMs = System.currentTimeMillis()
+            state.onChanged = null
+            state.onToast = null
         }
         super.onDestroy()
     }
@@ -325,6 +349,7 @@ class MainActivity : Activity(), Controller {
         }
         queueSheetShown = state.queueSheetOpen
         detailSheetShownId = state.detailEpisodeId
+        requestNotificationPermissionIfPlaying()
         // 閉じたシートの復元予定は残さない（次に開いたときは先頭から）
         if (!state.queueSheetOpen) pendingQueueScrollY = null
         if (state.detailEpisodeId == null) pendingDetailScrollY = null
@@ -358,6 +383,25 @@ class MainActivity : Activity(), Controller {
                 onRestored()
             }
         })
+    }
+
+    /**
+     * 通知の許可を、再生を始めたときに一度だけ求める（Android 13以降）。
+     * 許可されなくても再生自体はできる（通知が出ないだけ）。
+     */
+    private fun requestNotificationPermissionIfPlaying() {
+        if (!state.isPlaying) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        val prefs = getSharedPreferences("aftercast", Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false)) return
+        prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, true).apply()
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_NOTIFICATION_PERMISSION
+        )
     }
 
     override fun showTab(tab: Tab) {
@@ -448,7 +492,15 @@ class MainActivity : Activity(), Controller {
                 state.screen = Screen.TAB
                 refreshNow()
             }
-            else -> finish()
+            else -> {
+                if (state.hasCurrent) {
+                    // 再生中・一時停止中は画面を閉じるだけにして再生を続ける。
+                    // 最近のアプリ一覧からスワイプで消したときはサービス側で止める。
+                    moveTaskToBack(true)
+                } else {
+                    finish()
+                }
+            }
         }
     }
 
@@ -462,8 +514,13 @@ class MainActivity : Activity(), Controller {
     }
 
     companion object {
+        /** 通知タップで再生画面を開くための目印（PlaybackServiceが付ける）。 */
+        const val EXTRA_OPEN_PLAYER = "open_player"
+
         private const val REQUEST_LIBRARY_FOLDER = 4001
-        private var sharedState: AppState? = null
+        private const val REQUEST_NOTIFICATION_PERMISSION = 4002
+        private const val KEY_NOTIFICATION_PERMISSION_ASKED =
+            "notification_permission_asked"
         private var startupRefreshDone: Boolean = false
     }
 }

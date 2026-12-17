@@ -8,7 +8,8 @@
 
 ## 現在の状態
 
-第4段階「ライブラリのMP3・m4a」です（実機確認待ち）。RSSのURLで購読して保存し、
+第5段階「バックグラウンド再生とBluetooth・車載操作」です（実機確認待ち）。
+RSSのURLで購読して保存し、
 ホームと番組詳細に実データのエピソード一覧を表示します。
 ストリーミング再生、10秒戻る／30秒進む、シーク、再生速度、
 再生位置の保存と再開ができます。
@@ -28,6 +29,9 @@
 ポッドキャストの待ちがなくなると停止位置から上から順にループ再生し、
 ライブラリ再生中に新着が来たら今のファイルの終了後に切り替えます。
 一時停止中に新着が来た場合は、再開時に新着を先に再生してから停止位置に戻ります。
+画面を閉じても再生は続き、通知から操作できます。Bluetooth音声機器に接続したら
+自動で再生を始め、切断したら一時停止して位置を記憶します。車のナビやハンドルからは
+再生／一時停止、停止、次へ（30秒進む）、前へ（10秒戻る）を操作できます。
 
 - 画面デザインと仕様：`design/README.md`
 - 開発予定：`PLAN.md`
@@ -42,7 +46,7 @@
 ./build.sh
 ```
 
-`aftercast-step4.apk` がプロジェクト直下に出力されます。
+`aftercast-step5.apk` がプロジェクト直下に出力されます。
 署名鍵 `aftercast.keystore` はプロジェクト直下に置きますが、Gitには入れません
 （同じ鍵で上書きインストールするため）。
 
@@ -52,6 +56,7 @@
 - `app/src/main/java/com/balloonstat/aftercast/model/`：番組・エピソードなどの型
 - `app/src/main/java/com/balloonstat/aftercast/data/`：RSS取得・解析、SQLite保存、アートワークのキャッシュ
 - `app/src/main/java/com/balloonstat/aftercast/player/`：エピソードとライブラリファイルの再生（MediaPlayer）
+- `app/src/main/java/com/balloonstat/aftercast/playback/`：バックグラウンド再生のサービス、通知、メディアセッション、オーディオフォーカス、Bluetooth機器の接続監視と判定
 - `app/src/main/java/com/balloonstat/aftercast/queue/`：優先度つきキューの順序と新規エピソードの扱いの判定
 - `app/src/main/java/com/balloonstat/aftercast/library/`：ライブラリのフォルダ読み取りと、次に再生するものの判定
 - `app/src/main/java/com/balloonstat/aftercast/ui/`：各画面と共通部品

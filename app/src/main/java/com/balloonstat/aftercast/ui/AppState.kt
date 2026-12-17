@@ -22,6 +22,9 @@ import com.balloonstat.aftercast.model.ParsedFeed
 import com.balloonstat.aftercast.model.PlayState
 import com.balloonstat.aftercast.model.Priority
 import com.balloonstat.aftercast.model.Show
+import com.balloonstat.aftercast.playback.AutoPlayTarget
+import com.balloonstat.aftercast.playback.PlaybackService
+import com.balloonstat.aftercast.playback.autoPlayTarget
 import com.balloonstat.aftercast.player.PlayerController
 import com.balloonstat.aftercast.queue.FeedSaveMode
 import com.balloonstat.aftercast.queue.LeaveAction
@@ -65,6 +68,8 @@ enum class Source {
  * ポッドキャストの待ちがなくなったら停止位置から再生し、上から順にループする。
  * ライブラリ再生中に新着が来ても今のファイルは最後まで再生し、
  * 一時停止中に来た場合は再開時に新着を先に再生する。
+ * バックグラウンド再生・通知・メディアセッションは playback/PlaybackService が担い、
+ * この状態はアプリのプロセス内で1つだけ共有する（AppState.get）。
  */
 class AppState(context: Context) : PlayerController.Listener {
 
@@ -79,6 +84,22 @@ class AppState(context: Context) : PlayerController.Listener {
     /** 状態が変わったときに画面を描き直すための通知（MainActivityが設定する）。 */
     var onChanged: (() -> Unit)? = null
     var onToast: ((String) -> Unit)? = null
+
+    /** 再生状態が変わったときに通知・メディアセッションを合わせるための通知（PlaybackServiceが設定する）。 */
+    var onPlaybackChanged: (() -> Unit)? = null
+
+    /** 画面側と再生側の両方へ状態変化を知らせる。 */
+    private fun notifyChanged() {
+        onChanged?.invoke()
+        onPlaybackChanged?.invoke()
+    }
+
+    /**
+     * 戻る操作で画面を閉じた時刻（epochミリ秒）。
+     * 直後にタスクが消えた場合は画面を閉じただけとみなし、再生を止めない
+     * （playback/PlaybackPolicy.kt の shouldStopOnTaskRemoved）。
+     */
+    var lastNormalFinishAtMs: Long = 0L
 
     var tab: Tab = Tab.HOME
     var screen: Screen = Screen.TAB
@@ -476,7 +497,7 @@ class AppState(context: Context) : PlayerController.Listener {
                 "フォルダを選びました（${libraryFiles.size}件）"
             }
         )
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     /**
@@ -640,7 +661,7 @@ class AppState(context: Context) : PlayerController.Listener {
                         else base
                     )
                 }
-                onChanged?.invoke()
+                notifyChanged()
             }
         }
     }
@@ -671,7 +692,7 @@ class AppState(context: Context) : PlayerController.Listener {
                         "「${show.title}」を更新しました"
                     }
                 )
-                onChanged?.invoke()
+                notifyChanged()
             }
         }
     }
@@ -854,7 +875,7 @@ class AppState(context: Context) : PlayerController.Listener {
     private fun stopAndStay() {
         if (player.isPlaying) player.pause()
         reload()
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     /**
@@ -986,7 +1007,7 @@ class AppState(context: Context) : PlayerController.Listener {
         // 再起動後もこのエピソードがミニプレイヤーに出て、ずらした位置から再開できるように
         prefs.edit().putString(KEY_LAST_EPISODE, episode.id).apply()
         reload()
-        onChanged?.invoke()
+        notifyChanged()
     }
 
     /**
@@ -1006,7 +1027,7 @@ class AppState(context: Context) : PlayerController.Listener {
         } else {
             libraryPositionSec = target
             saveLibraryState()
-            onChanged?.invoke()
+            notifyChanged()
         }
     }
 
@@ -1014,6 +1035,79 @@ class AppState(context: Context) : PlayerController.Listener {
         speedIndex = (speedIndex + 1) % speeds.size
         player.setSpeed(speeds[speedIndex])
         prefs.edit().putInt(KEY_SPEED_INDEX, speedIndex).apply()
+        notifyChanged()
+    }
+
+    /** 現在の再生速度（メディアセッションの再生状態表示用）。 */
+    val playbackSpeed: Float
+        get() = speeds[speedIndex]
+
+    /** 現在のアートワーク画像のURL（通知・ナビ表示用。無ければ空文字）。 */
+    val currentArtworkUrl: String
+        get() = if (source == Source.LIBRARY) {
+            ""
+        } else {
+            val episode = currentEpisode
+            val episodeArt = episode?.artworkUrl ?: ""
+            if (episodeArt.isNotBlank()) episodeArt
+            else episode?.let { showById(it.showId)?.artworkUrl } ?: ""
+        }
+
+    /**
+     * Bluetooth接続時の自動再生や、メディアセッションの再生操作で再生を始める。
+     * ミニプレイヤーに出ている現在のものをその位置から再生し、
+     * 無ければ待ちの先頭、それも無ければライブラリの停止位置から再生する。
+     * どれも無ければ何もしない。再生を始めた（または既に再生中）場合は true。
+     */
+    fun playForAutoPlay(): Boolean {
+        if (player.isPlaying) return true
+        refreshLibraryFiles()
+        val next = waitingQueue().firstOrNull()?.episode
+        return when (autoPlayTarget(
+            hasCurrent = hasCurrent,
+            waitingCount = if (next != null) 1 else 0,
+            hasLibrary = libraryCurrentFile != null || libraryFiles.isNotEmpty()
+        )) {
+            AutoPlayTarget.CURRENT -> {
+                togglePlayPause()
+                true
+            }
+            AutoPlayTarget.QUEUE_HEAD -> {
+                startEpisode(next!!, savePrevious = true)
+                true
+            }
+            AutoPlayTarget.LIBRARY -> {
+                val file = libraryCurrentFile ?: libraryFiles.firstOrNull()
+                if (file == null) {
+                    false
+                } else {
+                    startLibrary(
+                        file,
+                        if (file.uri == libraryCurrentFile?.uri) libraryPositionSec else 0,
+                        leaveEpisode = currentEpisode != null
+                    )
+                    true
+                }
+            }
+            AutoPlayTarget.NONE -> false
+        }
+    }
+
+    /** 一時停止する（通知・メディアセッション・機器の切断などから）。位置を保存する。 */
+    fun pausePlayback() {
+        if (!player.isPlaying) return
+        togglePlayPause()
+    }
+
+    /**
+     * 再生を終了する（通知をスワイプで消したとき、メディアセッションの停止、
+     * 最近のアプリ一覧から消したとき）。位置を保存してから止めるので、
+     * 次に再生したときはその位置から再開できる。
+     */
+    fun stopPlayback() {
+        saveCurrentPosition()
+        player.stop()
+        notifyChanged()
     }
 
     fun isCurrentEpisode(episode: Episode): Boolean =
@@ -1077,7 +1171,11 @@ class AppState(context: Context) : PlayerController.Listener {
     // ---- PlayerController.Listener ----
 
     override fun onPlayerStateChanged() {
-        onChanged?.invoke()
+        notifyChanged()
+        if (player.isPlaying) {
+            // バックグラウンドでも再生を続けられるよう、フォアグラウンドサービスを起こす
+            PlaybackService.ensureRunning(appContext)
+        }
     }
 
     override fun onPlayerCompleted(episode: Episode) {
@@ -1122,7 +1220,7 @@ class AppState(context: Context) : PlayerController.Listener {
             NextPlayback.STOP -> {
                 if (currentEpisode != null) source = Source.EPISODE
                 reload()
-                onChanged?.invoke()
+                notifyChanged()
             }
         }
     }
@@ -1134,6 +1232,20 @@ class AppState(context: Context) : PlayerController.Listener {
     }
 
     companion object {
+        // アプリのプロセス内で1つだけ共有する状態。
+        // 画面（MainActivity）と再生サービス（PlaybackService）が同じものを見る。
+        @Volatile
+        private var sharedInstance: AppState? = null
+
+        /** 共有の状態を返す（無ければ作る）。 */
+        fun get(context: Context): AppState =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: AppState(context).also { sharedInstance = it }
+            }
+
+        /** 共有の状態が既にあれば返す（無ければ作らない。切断時の停止判定など用）。 */
+        fun peek(): AppState? = sharedInstance
+
         /** 番組詳細のエピソード表示件数（最初は20件、「もっと見る」1回分は50件）。 */
         private const val SHOW_INITIAL_COUNT = 20
         private const val SHOW_PAGE_SIZE = 50

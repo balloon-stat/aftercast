@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aftercast APKのビルド（現在は第4段階：ライブラリのMP3・m4a）。
+# aftercast APKのビルド（現在は第5段階：バックグラウンド再生とBluetooth・車載操作）。
 #
 # このVMでは Java のTCP接続が遮断されていて Gradle が依存関係を取得できないため、
 # Kotlinコンパイラと Android SDK の道具（aapt2 / d8 / zipalign / apksigner）で
@@ -18,9 +18,9 @@ KOTLINC="$TOOLS/kotlinc/bin/kotlinc"
 KOTLIN_STDLIB="$TOOLS/kotlinc/lib/kotlin-stdlib.jar"
 
 PACKAGE="com.balloonstat.aftercast"
-VERSION_CODE=21
-VERSION_NAME="0.4-step4"
-OUTPUT="aftercast-step4.apk"
+VERSION_CODE=22
+VERSION_NAME="0.5-step5"
+OUTPUT="aftercast-step5.apk"
 
 WORK=build/manual
 rm -rf "$WORK"
