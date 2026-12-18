@@ -4,11 +4,19 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.balloonstat.aftercast.data.Database
 import com.balloonstat.aftercast.data.FeedFetcher
+import com.balloonstat.aftercast.download.DownloadFiles
+import com.balloonstat.aftercast.download.DownloadResult
+import com.balloonstat.aftercast.download.DownloadService
+import com.balloonstat.aftercast.download.DownloadState
+import com.balloonstat.aftercast.download.EpisodeDownloader
+import com.balloonstat.aftercast.download.downloadStateOf
+import com.balloonstat.aftercast.download.reconcileDownloads
+import com.balloonstat.aftercast.download.shouldAutoDownload
 import com.balloonstat.aftercast.home.HomeFilter
 import com.balloonstat.aftercast.home.homeFilterFromSaved
-import com.balloonstat.aftercast.home.toggledHomeFilter
 import com.balloonstat.aftercast.library.LibraryFolder
 import com.balloonstat.aftercast.library.NextPlayback
 import com.balloonstat.aftercast.library.libraryIndexOf
@@ -24,7 +32,12 @@ import com.balloonstat.aftercast.model.Priority
 import com.balloonstat.aftercast.model.Show
 import com.balloonstat.aftercast.playback.AutoPlayTarget
 import com.balloonstat.aftercast.playback.PlaybackService
+import com.balloonstat.aftercast.playback.SleepTimerOption
 import com.balloonstat.aftercast.playback.autoPlayTarget
+import com.balloonstat.aftercast.playback.sleepTimerFadeVolume
+import com.balloonstat.aftercast.playback.sleepTimerNextDelayMs
+import com.balloonstat.aftercast.playback.sleepTimerRemainingLabel
+import com.balloonstat.aftercast.playback.sleepTimerStopsAtCompletion
 import com.balloonstat.aftercast.player.PlayerController
 import com.balloonstat.aftercast.queue.FeedSaveMode
 import com.balloonstat.aftercast.queue.LeaveAction
@@ -70,12 +83,22 @@ enum class Source {
  * 一時停止中に来た場合は再開時に新着を先に再生する。
  * バックグラウンド再生・通知・メディアセッションは playback/PlaybackService が担い、
  * この状態はアプリのプロセス内で1つだけ共有する（AppState.get）。
+ * エピソードのダウンロードは download/EpisodeDownloader が順番に1件ずつ行い、
+ * ダウンロード済みのものは端末内のファイルから再生する。
+ * 新着の自動ダウンロード（ホームのメニューでオン／オフ、初期値はオン）は
+ * Wi-Fi接続時のみ行い、手動のダウンロードは通信の種類によらない。
+ * 最後まで聞いて再生済みになったら（手動で再生済みにした場合も）
+ * ダウンロードしたファイルは自動で消す。
+ * スリープタイマーはこの共有状態で計時するため、画面を閉じても・
+ * バックグラウンド再生中でも働く。再起動後は保持しない。
  */
-class AppState(context: Context) : PlayerController.Listener {
+class AppState(context: Context) :
+    PlayerController.Listener, EpisodeDownloader.Listener {
 
     private val appContext: Context = context.applicationContext
     val database: Database = Database(appContext)
     val player: PlayerController = PlayerController()
+    val downloader: EpisodeDownloader = EpisodeDownloader(appContext)
 
     private val prefs = appContext.getSharedPreferences("aftercast", Context.MODE_PRIVATE)
     private val executor = Executors.newFixedThreadPool(2)
@@ -84,6 +107,13 @@ class AppState(context: Context) : PlayerController.Listener {
     /** 状態が変わったときに画面を描き直すための通知（MainActivityが設定する）。 */
     var onChanged: (() -> Unit)? = null
     var onToast: ((String) -> Unit)? = null
+
+    /**
+     * ダウンロードの進み具合だけが変わったときの通知（MainActivityが設定する）。
+     * パーセントは1件で最大100回程度変わるため、onChanged で画面全体を
+     * 作り直さず、表示中のダウンロードボタンのラベルだけを差し替える。
+     */
+    var onDownloadProgressChanged: ((String) -> Unit)? = null
 
     /** 再生状態が変わったときに通知・メディアセッションを合わせるための通知（PlaybackServiceが設定する）。 */
     var onPlaybackChanged: (() -> Unit)? = null
@@ -114,7 +144,6 @@ class AppState(context: Context) : PlayerController.Listener {
         private set
 
     var addSheetOpen: Boolean = false
-    var queueSheetOpen: Boolean = false
 
     /** エピソード詳細モーダルで表示中のエピソードid（nullは閉じている）。 */
     var detailEpisodeId: String? = null
@@ -130,6 +159,14 @@ class AppState(context: Context) : PlayerController.Listener {
      * メニューでオン／オフを切り替え、タブ移動・再起動後も保持する。
      */
     var homeFilter: HomeFilter? = null
+        private set
+
+    /**
+     * ホームで再生済みエピソードを除くかどうか（右上メニューのオン／オフ）。
+     * 絞り込みとは別で、初期値はオフ。状態は保存し、再起動後も保持する。
+     * 実質効くのは通常表示（全件）のときだけ（home/HomeFilter.kt）。
+     */
+    var excludePlayed: Boolean = false
         private set
 
     // エピソードのキュー／ダウンロード状態（DBと同期する）
@@ -186,9 +223,36 @@ class AppState(context: Context) : PlayerController.Listener {
     var refreshing: Boolean = false
         private set
 
+    /**
+     * スリープタイマーの選択（再生画面のボタンから）。
+     * 時間指定は期限（elapsedRealtime）で計時し、最後の5秒で
+     * 音量を少しずつ下げてから一時停止する。「エピソード終了時」は
+     * 現在のエピソード／ファイルが終わった時点で次へ進まず止まる。
+     * 再起動後は保持せず、オフで始まる。
+     */
+    var sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF
+        private set
+    private var sleepTimerDeadlineMs: Long = 0L
+    private val sleepTimerRunnable = Runnable { onSleepTimerTick() }
+
+    /**
+     * 新着の自動ダウンロード（ホームのメニューでオン／オフ）。
+     * 初期値はオン。設定は保存し、再起動後も保持する。
+     * オフの間に見つかった新着は、オンに戻しても対象にしない
+     * （対象は新しく見つかった新着だけのため）。
+     */
+    var autoDownloadEnabled: Boolean = true
+        private set
+
     init {
         player.listener = this
+        downloader.listener = this
+        // ダウンロード済みフラグと実ファイルの食い違いを実ファイルに合わせて直す
+        // （旧版の表示だけのダウンロード済み、途中のファイル、再生済みの残り等）
+        reconcileDownloadedFiles()
         speedIndex = prefs.getInt(KEY_SPEED_INDEX, 0).coerceIn(0, speeds.size - 1)
+        autoDownloadEnabled = prefs.getBoolean(KEY_AUTO_DOWNLOAD, true)
+        excludePlayed = prefs.getBoolean(KEY_EXCLUDE_PLAYED, false)
         // 旧「再生済みを除く」の保存状態は「新着」として引き継ぎ、保存名も新しいものに直す
         homeFilter = homeFilterFromSaved(prefs.getString(KEY_HOME_FILTER, null))
         if (homeFilter != null &&
@@ -265,7 +329,7 @@ class AppState(context: Context) : PlayerController.Listener {
 
     fun reload() {
         shows = database.loadShows()
-        homeEpisodes = database.loadHomeEpisodes(homeFilter)
+        homeEpisodes = database.loadHomeEpisodes(homeFilter, excludePlayed = excludePlayed)
         queuedIds.clear()
         queuedIds.addAll(database.loadQueuedIds())
         downloadedIds.clear()
@@ -380,10 +444,14 @@ class AppState(context: Context) : PlayerController.Listener {
      */
     fun markPlayed(episode: Episode) {
         val isCurrent = player.isCurrent(episode) && source == Source.EPISODE
+        // 再生済みになったらダウンロードしたファイルは消す。
+        // ダウンロード中・待ちのものは中止する。
+        downloader.cancel(episode.id)
         database.markPlayed(
             episode.id,
             if (isCurrent) player.durationSec else episode.durationSec
         )
+        deleteDownloadedFile(episode.id)
         if (source == Source.EPISODE && currentEpisode?.id == episode.id) {
             // 現在のものは、離れたときに再生済みのままにする
             beginSession(episode.id, PlayState.PLAYED)
@@ -411,12 +479,12 @@ class AppState(context: Context) : PlayerController.Listener {
     }
 
     /**
-     * ホームの絞り込みを切り替える（メニューから）。
-     * 別の項目を選ぶとそちらだけがオンになり、オンの項目をもう一度選ぶと解除する。
-     * 状態は保存し、タブ移動・再起動後も保持する。
+     * ホームの絞り込みを選ぶ（タイトルをタップして開くメニューから）。
+     * null は全件表示（ホーム）。状態は保存し、タブ移動・再起動後も保持する。
      */
-    fun toggleHomeFilter(selected: HomeFilter) {
-        homeFilter = toggledHomeFilter(homeFilter, selected)
+    fun setHomeFilter(selected: HomeFilter?) {
+        if (homeFilter == selected) return
+        homeFilter = selected
         saveHomeFilter()
         reload()
     }
@@ -429,6 +497,14 @@ class AppState(context: Context) : PlayerController.Listener {
         reload()
     }
 
+    /** 「再生済みを除く」のオン／オフを切り替える（ホームの右上メニューから）。 */
+    fun setExcludePlayed(enabled: Boolean) {
+        if (excludePlayed == enabled) return
+        excludePlayed = enabled
+        prefs.edit().putBoolean(KEY_EXCLUDE_PLAYED, enabled).apply()
+        reload()
+    }
+
     private fun saveHomeFilter() {
         prefs.edit().apply {
             if (homeFilter == null) remove(KEY_HOME_FILTER)
@@ -437,32 +513,222 @@ class AppState(context: Context) : PlayerController.Listener {
     }
 
     /**
-     * 「すべて再生済みにする」の対象件数。
-     * 購読中番組のエピソードで、再生済みでなく、キューに入っておらず、
-     * 現在のエピソードでもないもの（絞り込みや表示上限には関係なく全件）。
+     * 「すべて既読にする」：購読中番組の新着をすべて既読にする
+     * （キューに入っているものも含む）。再生状態、停止位置、キュー、
+     * ダウンロード済みファイルは変えない。既読にした件数を返す。
      */
-    fun markAllPlayedTargetCount(): Int =
-        database.countMarkAllPlayedTargets(currentEpisodeIdForMarkAll())
-
-    /**
-     * キューに入っているものを除くすべてを再生済みにする。
-     * キューに入っているものと現在の（再生中の）エピソードは対象外で変わらない。
-     * 対象は位置と新着フラグが消える。SQLでまとめて更新し、対象件数を返す。
-     */
-    fun markAllPlayedExceptQueued(): Int {
-        val done = database.markAllPlayedExceptQueued(currentEpisodeIdForMarkAll())
+    fun markAllRead(): Int {
+        val done = database.markAllRead()
         if (done > 0) reload()
         return done
     }
 
-    /** 「すべて再生済みにする」で除く現在のエピソードid（ライブラリ再生中は無し）。 */
-    private fun currentEpisodeIdForMarkAll(): String? =
-        if (source == Source.EPISODE) currentEpisode?.id else null
+    // ---- エピソードのダウンロード ----
 
-    fun toggleDownloaded(episode: Episode) {
-        val now = !downloadedIds.contains(episode.id)
-        if (now) downloadedIds.add(episode.id) else downloadedIds.remove(episode.id)
-        database.setDownloaded(episode.id, now)
+    /** 起動時に、ダウンロード済みフラグと実ファイルの食い違いを直す。 */
+    private fun reconcileDownloadedFiles() {
+        try {
+            val result = reconcileDownloads(
+                database.loadEpisodeDownloadStates(),
+                DownloadFiles.listFiles(appContext)
+            )
+            result.deleteFileNames.forEach {
+                DownloadFiles.deleteByName(appContext, it)
+            }
+            database.clearDownloaded(result.clearDownloaded)
+            database.markDownloaded(result.markDownloaded)
+        } catch (e: Exception) {
+            // 直せなくても起動は続ける（次回起動時にまた試みる）
+        }
+    }
+
+    /** そのエピソードのダウンロード状態（ボタンの見た目用）。 */
+    fun downloadState(episode: Episode): DownloadState = downloadStateOf(
+        downloaded = downloadedIds.contains(episode.id),
+        isActive = downloader.isActive(episode.id),
+        isQueued = downloader.isQueued(episode.id),
+    )
+
+    /** ダウンロード中・待ちが1件でもあるかどうか。 */
+    val hasDownloadWork: Boolean
+        get() = downloader.hasWork
+
+    /** ダウンロード済みの件数と合計容量（購読中番組の分）。 */
+    fun downloadedSummary(): Pair<Int, Long> = database.loadDownloadedSummary()
+
+    /**
+     * ダウンロードを始める（順番待ちに入れる）。
+     * 画面を閉じても続くよう、ダウンロード用のサービスも起こす。
+     */
+    fun startDownload(episode: Episode) {
+        // 再生済みはダウンロードできない（完了しても自動削除で消えるため）。
+        // ダウンロードしたい場合は先に未再生に戻す。
+        if (episode.playState == PlayState.PLAYED) return
+        if (downloadedIds.contains(episode.id)) return
+        if (downloader.enqueue(episode, auto = false)) {
+            DownloadService.ensureRunning(appContext)
+            onChanged?.invoke()
+        }
+    }
+
+    /**
+     * 自動ダウンロードのオン／オフを切り替える（ホームのメニューから）。
+     * オフにしたときは、自動ダウンロードの待ち・ダウンロード中を中止する
+     * （手動で頼んだものは続ける）。
+     */
+    fun setAutoDownloadEnabled(enabled: Boolean) {
+        if (autoDownloadEnabled == enabled) return
+        autoDownloadEnabled = enabled
+        prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD, enabled).apply()
+        if (!enabled) {
+            downloader.cancelAutoDownloads()
+        }
+        onToast?.invoke(
+            if (enabled) {
+                "自動ダウンロードをオンにしました（Wi-Fi接続時）"
+            } else {
+                "自動ダウンロードをオフにしました"
+            }
+        )
+        onChanged?.invoke()
+        syncDownloadService()
+    }
+
+    /**
+     * フィード更新で新しく見つかった新着を、自動ダウンロードの待ちに入れる。
+     * 対象はその新着だけ（既にキューに入っていた分や過去のエピソードは
+     * 対象にしない）。複数ある場合は待ち行列の順に1つずつダウンロードし、
+     * Wi-Fiでない間は待ちのままになる。待ちに入れた件数を返す。
+     */
+    private fun enqueueAutoDownloads(newEpisodes: List<Episode>): Int {
+        if (!autoDownloadEnabled || newEpisodes.isEmpty()) return 0
+        var enqueued = 0
+        for (episode in newEpisodes) {
+            // 保存後の最新の状態で判定する（再生済み・ダウンロード済み等）
+            val fresh = database.loadEpisode(episode.id) ?: episode
+            val target = shouldAutoDownload(
+                autoDownloadEnabled = autoDownloadEnabled,
+                played = fresh.playState == PlayState.PLAYED,
+                downloaded = downloadedIds.contains(fresh.id),
+                activeOrQueued = downloader.isActiveOrQueued(fresh.id),
+            )
+            if (target && downloader.enqueue(fresh, auto = true)) {
+                enqueued++
+            }
+        }
+        if (enqueued > 0) {
+            DownloadService.ensureRunning(appContext)
+        }
+        return enqueued
+    }
+
+    // ユーザーがボタンで中止したもの（中止の知らせを出す対象）。
+    // 再生済み化に伴う中止や、通知からの一括中止では知らせを出さない。
+    private val userCancelledIds = mutableSetOf<String>()
+
+    /** ダウンロード中・待ちのものを中止する（ボタンをもう一度押したとき）。 */
+    fun cancelDownload(episode: Episode) {
+        userCancelledIds.add(episode.id)
+        if (!downloader.cancel(episode.id)) {
+            userCancelledIds.remove(episode.id)
+        }
+    }
+
+    /** すべて中止する（ダウンロード通知の中止ボタン、タスクを消したとき）。 */
+    fun cancelAllDownloads() {
+        downloader.cancelAll()
+    }
+
+    /**
+     * ダウンロード済みファイルを削除する（削除の確認の後）。
+     * 再生中のエピソードでも、再生側は開いたファイルで続けられるため
+     * 再生は壊れない。止めた後に再開する場合はストリーミングに戻る
+     * （PlayerController.play がファイルの有無を見て判定する）。
+     */
+    fun deleteDownload(episode: Episode) {
+        deleteDownloadedFile(episode.id)
+        reload()
+        onToast?.invoke("ダウンロードを削除しました")
+        onChanged?.invoke()
+    }
+
+    /**
+     * ダウンロード済みファイルとフラグを消す（再生済みになったとき等）。
+     * 1件分はファイルの削除とDBの更新が1回ずつで軽いため、その場で行う
+     * （プロセスが落ちても、フラグと実ファイルが食い違ったままにならない）。
+     */
+    private fun deleteDownloadedFile(episodeId: String) {
+        DownloadFiles.delete(appContext, episodeId)
+        downloadedIds.remove(episodeId)
+        database.setDownloaded(episodeId, false)
+    }
+
+    // ---- EpisodeDownloader.Listener ----
+
+    override fun onDownloadProgress(episodeId: String) {
+        // 進み具合だけの変化では画面全体を作り直さず、表示中の
+        // ダウンロードボタンのパーセントだけを差し替える
+        // （onDownloadProgressChanged）。ダウンロード通知も合わせる。
+        // 再生側の通知には触れない。スクロール位置は画面を作り直さない
+        // ため、そのまま保たれる。
+        onDownloadProgressChanged?.invoke(episodeId)
+        DownloadService.updateProgress(appContext)
+    }
+
+    override fun onDownloadFinished(
+        episode: Episode,
+        result: DownloadResult,
+        sizeBytes: Long,
+        error: String?,
+        auto: Boolean,
+    ) {
+        when (result) {
+            DownloadResult.SUCCESS -> {
+                val fresh = database.loadEpisode(episode.id)
+                if (fresh?.playState == PlayState.PLAYED) {
+                    // ダウンロード中に再生済みになっていたら、残さず消す
+                    deleteDownloadedFile(episode.id)
+                } else {
+                    database.setDownloaded(episode.id, true, sizeBytes)
+                    downloadedIds.add(episode.id)
+                    // 自動ダウンロードは件数が多くなるため、知らせは出さない
+                    if (!auto) {
+                        onToast?.invoke("「${episode.title}」をダウンロードしました")
+                    }
+                }
+            }
+            DownloadResult.CANCELLED -> {
+                if (userCancelledIds.remove(episode.id)) {
+                    onToast?.invoke("ダウンロードを中止しました")
+                }
+            }
+            DownloadResult.FAILED -> {
+                // 未ダウンロードに戻し、もう一度押せば再試行できるようにする。
+                // 自動ダウンロードの失敗は静かに戻す（自動の再試行はしない）。
+                // 手動でダウンロードし直すことはできる
+                deleteDownloadedFile(episode.id)
+                if (!auto) {
+                    onToast?.invoke(error ?: "ダウンロードできませんでした")
+                }
+            }
+        }
+        reload()
+        onChanged?.invoke()
+        syncDownloadService()
+    }
+
+    override fun onDownloadQueueChanged() {
+        onChanged?.invoke()
+        syncDownloadService()
+    }
+
+    /** ダウンロードの有無に合わせてサービスを起こす・止める。 */
+    private fun syncDownloadService() {
+        if (downloader.hasWork) {
+            DownloadService.ensureRunning(appContext)
+        } else {
+            DownloadService.requestStop(appContext)
+        }
     }
 
     // ---- ライブラリのフォルダ ----
@@ -674,6 +940,7 @@ class AppState(context: Context) : PlayerController.Listener {
                 )
                 reload()
                 onNewEpisodesQueued(result.newQueuedCount)
+                enqueueAutoDownloads(result.newQueuedEpisodes)
                 if (currentEpisode == null) {
                     currentEpisode = database.loadHomeEpisodes(null, 1).firstOrNull()
                 }
@@ -690,12 +957,13 @@ class AppState(context: Context) : PlayerController.Listener {
         executor.execute {
             var updated = 0
             var failed = 0
-            var newQueued = 0
+            val newEpisodes = mutableListOf<Episode>()
             for (show in targets) {
                 try {
                     val feed = FeedFetcher.fetch(show.feedUrl)
                     // 購読中の更新で見つかった新着は自動で待ちに入る
-                    newQueued += database.saveFeed(feed, subscribe = false).newQueuedCount
+                    newEpisodes +=
+                        database.saveFeed(feed, subscribe = false).newQueuedEpisodes
                     updated++
                 } catch (e: Exception) {
                     failed++
@@ -704,7 +972,9 @@ class AppState(context: Context) : PlayerController.Listener {
             mainHandler.post {
                 refreshing = false
                 reload()
+                val newQueued = newEpisodes.size
                 onNewEpisodesQueued(newQueued)
+                enqueueAutoDownloads(newEpisodes)
                 if (currentEpisode == null) currentEpisode = database.loadHomeEpisodes(null, 1).firstOrNull()
                 if (notify) {
                     val base = when {
@@ -717,37 +987,6 @@ class AppState(context: Context) : PlayerController.Listener {
                         else base
                     )
                 }
-                notifyChanged()
-            }
-        }
-    }
-
-    /** 1つの番組だけ再取得する（番組詳細のメニューから）。 */
-    fun refreshFeed(show: Show) {
-        if (refreshing) return
-        refreshing = true
-        executor.execute {
-            var newQueued = 0
-            val error = try {
-                val feed = FeedFetcher.fetch(show.feedUrl)
-                newQueued = database.saveFeed(feed, subscribe = false).newQueuedCount
-                null
-            } catch (e: FeedFetcher.FeedFetchException) {
-                e.message
-            } catch (e: Exception) {
-                "フィードを更新できませんでした"
-            }
-            mainHandler.post {
-                refreshing = false
-                reload()
-                onNewEpisodesQueued(newQueued)
-                onToast?.invoke(
-                    error ?: if (newQueued > 0) {
-                        "「${show.title}」を更新しました。新着${newQueued}件をキューに入れました"
-                    } else {
-                        "「${show.title}」を更新しました"
-                    }
-                )
                 notifyChanged()
             }
         }
@@ -848,8 +1087,12 @@ class AppState(context: Context) : PlayerController.Listener {
             LeaveAction.KEEP_POSITION -> saveCurrentPosition()
             LeaveAction.REVERT_TO_UNPLAYED ->
                 database.savePlayback(episode.id, 0, PlayState.UNPLAYED, 0)
-            LeaveAction.REVERT_TO_PLAYED ->
+            LeaveAction.REVERT_TO_PLAYED -> {
                 database.savePlayback(episode.id, 0, PlayState.PLAYED, 0)
+                // 再生済みに戻るので、ダウンロードしたファイルも消す
+                downloader.cancel(episode.id)
+                deleteDownloadedFile(episode.id)
+            }
         }
         endSession()
         reload()
@@ -893,7 +1136,19 @@ class AppState(context: Context) : PlayerController.Listener {
         currentEpisode = database.loadEpisode(fresh.id) ?: fresh
         prefs.edit().putString(KEY_LAST_EPISODE, fresh.id).apply()
         val start = if (fresh.playState == PlayState.PLAYED) 0 else fresh.positionSec
-        player.play(currentEpisode ?: fresh, start)
+        // ダウンロード済みなら端末内のファイルから再生する。
+        // ダウンロード中はまだファイルが無いのでストリーミング再生になり、
+        // ダウンロードは裏で続く。ファイルが消えていたらフラグも直す。
+        val localPath = when {
+            !downloadedIds.contains(fresh.id) -> null
+            DownloadFiles.exists(appContext, fresh.id) ->
+                DownloadFiles.fileFor(appContext, fresh.id).absolutePath
+            else -> {
+                deleteDownloadedFile(fresh.id)
+                null
+            }
+        }
+        player.play(currentEpisode ?: fresh, start, localPath)
         reload()
     }
 
@@ -1087,8 +1342,9 @@ class AppState(context: Context) : PlayerController.Listener {
         }
     }
 
-    fun cycleSpeed() {
-        speedIndex = (speedIndex + 1) % speeds.size
+    /** 再生速度を選ぶ（再生画面のメニューから）。保存して再起動後も保持する。 */
+    fun setSpeed(index: Int) {
+        speedIndex = index.coerceIn(0, speeds.size - 1)
         player.setSpeed(speeds[speedIndex])
         prefs.edit().putInt(KEY_SPEED_INDEX, speedIndex).apply()
         notifyChanged()
@@ -1097,6 +1353,77 @@ class AppState(context: Context) : PlayerController.Listener {
     /** 現在の再生速度（メディアセッションの再生状態表示用）。 */
     val playbackSpeed: Float
         get() = speeds[speedIndex]
+
+    // ---- スリープタイマー ----
+
+    /**
+     * スリープタイマーを設定する（再生画面のメニューから）。
+     * 時間指定は今からその時間後に一時停止し、「エピソード終了時」は
+     * 現在のものが終わった時点で次へ進まず止まる。オフで解除する。
+     * 設定し直したときは、フェードアウトで下げた音量を元に戻す。
+     */
+    fun setSleepTimer(option: SleepTimerOption) {
+        mainHandler.removeCallbacks(sleepTimerRunnable)
+        sleepTimerOption = option
+        player.setFadeVolume(1.0f)
+        val minutes = option.minutes
+        if (minutes != null) {
+            sleepTimerDeadlineMs =
+                SystemClock.elapsedRealtime() + minutes * 60_000L
+            scheduleSleepTimerTick()
+        } else {
+            sleepTimerDeadlineMs = 0L
+        }
+        notifyChanged()
+    }
+
+    /** タイマーの残り時間（ミリ秒）。時間指定でないときは0。 */
+    fun sleepTimerRemainingMs(): Long =
+        if (sleepTimerOption.minutes == null) 0L
+        else maxOf(0L, sleepTimerDeadlineMs - SystemClock.elapsedRealtime())
+
+    /** タイマーボタンの近くに出す残り時間の表示（オフは空文字）。 */
+    fun sleepTimerLabel(): String =
+        sleepTimerRemainingLabel(sleepTimerOption, sleepTimerRemainingMs())
+
+    private fun scheduleSleepTimerTick() {
+        val delay = sleepTimerNextDelayMs(sleepTimerRemainingMs())
+        mainHandler.postDelayed(sleepTimerRunnable, delay)
+    }
+
+    private fun onSleepTimerTick() {
+        if (sleepTimerOption.minutes == null) return
+        val remaining = sleepTimerRemainingMs()
+        if (remaining <= 0L) {
+            onSleepTimerExpired()
+            return
+        }
+        // 最後の5秒だけ音量を少しずつ下げる。それまでは1.0のまま
+        player.setFadeVolume(sleepTimerFadeVolume(remaining))
+        scheduleSleepTimerTick()
+    }
+
+    /**
+     * 時間が来たとき。タイマーを解除して音量を元に戻し、
+     * 再生中なら一時停止して停止位置を記憶する。
+     * 一時停止中に時間が来た場合は、解除だけして再生は始めない。
+     */
+    private fun onSleepTimerExpired() {
+        clearSleepTimer()
+        if (player.isPlaying) {
+            pausePlayback()
+        } else {
+            notifyChanged()
+        }
+    }
+
+    /** タイマーを解除し、フェードアウトで下げた音量を元に戻す。 */
+    private fun clearSleepTimer() {
+        mainHandler.removeCallbacks(sleepTimerRunnable)
+        sleepTimerOption = SleepTimerOption.OFF
+        sleepTimerDeadlineMs = 0L
+        player.setFadeVolume(1.0f)
+    }
 
     /** 現在のアートワーク画像のURL（通知・ナビ表示用。無ければ空文字）。 */
     val currentArtworkUrl: String
@@ -1161,6 +1488,7 @@ class AppState(context: Context) : PlayerController.Listener {
      * 次に再生したときはその位置から再開できる。
      */
     fun stopPlayback() {
+        clearSleepTimer()
         saveCurrentPosition()
         player.stop()
         notifyChanged()
@@ -1238,12 +1566,21 @@ class AppState(context: Context) : PlayerController.Listener {
         // 最後まで再生したら再生済み。位置は消えてキューからも外れる。
         // 続けて待ちの先頭を自動で再生し、待ちが無ければ
         // ライブラリの停止位置から再生する（手動再生の後も同じ）。
+        // ダウンロードしながら聞いていた場合は中止し、ファイルも消す
+        downloader.cancel(episode.id)
         database.markPlayed(episode.id, player.durationSec)
+        deleteDownloadedFile(episode.id)
         if (isSessionEpisode(episode.id)) {
             // 待ちが無くて止まった場合も、離れたら再生済みのままにする
             beginSession(episode.id, PlayState.PLAYED)
         }
         reload()
+        if (sleepTimerStopsAtCompletion(sleepTimerOption)) {
+            // スリープタイマー「エピソード終了時」：次へ進まず止まる
+            clearSleepTimer()
+            notifyChanged()
+            return
+        }
         advanceToNext()
     }
 
@@ -1265,6 +1602,18 @@ class AppState(context: Context) : PlayerController.Listener {
             libraryPositionSec = 0
             libraryDurationSec = 0
             saveLibraryState()
+        }
+        if (sleepTimerStopsAtCompletion(sleepTimerOption)) {
+            // スリープタイマー「エピソード終了時」：次のファイルや
+            // 待ちのエピソードへ進まず止まる。現在位置は次のファイルの
+            // 最初に移してあるため、再開するとそこから再生する
+            clearSleepTimer()
+            if (nextFile == null && currentEpisode != null) {
+                source = Source.EPISODE
+            }
+            reload()
+            notifyChanged()
+            return
         }
         val nextEpisode = waitingQueue().firstOrNull()?.episode
         when (nextAfterLibraryFile(
@@ -1311,6 +1660,8 @@ class AppState(context: Context) : PlayerController.Listener {
         private const val KEY_SESSION_PRE_STATE = "session_pre_play_state"
         private const val KEY_SPEED_INDEX = "speed_index"
         private const val KEY_HOME_FILTER = "home_filter"
+        private const val KEY_EXCLUDE_PLAYED = "exclude_played"
+        private const val KEY_AUTO_DOWNLOAD = "auto_download"
         private const val KEY_LAST_SOURCE = "last_source"
         private const val KEY_LIBRARY_FOLDER_URI = "library_folder_uri"
         private const val KEY_LIBRARY_FOLDER_NAME = "library_folder_name"
@@ -1340,6 +1691,7 @@ interface Controller {
     fun openShow(show: Show)
     fun openPlayer()
     fun pickLibraryFolder()
+    fun startAppUpdate()
     fun goBack()
     fun refresh()
     fun toast(message: String)

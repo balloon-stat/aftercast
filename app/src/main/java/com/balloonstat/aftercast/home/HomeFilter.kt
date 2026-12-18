@@ -7,29 +7,51 @@ import com.balloonstat.aftercast.model.Show
 
 /**
  * ホームの絞り込み（Androidに依存しない純粋なロジック）。
- * ホーム右上のメニューでオン／オフを切り替え、どれか1つだけオンにできる。
- * オンにしている項目をもう一度選ぶと解除して全件表示に戻る。
+ * ホームのタイトルをタップして開くメニューで
+ * 「ホーム（全件）／新着／ダウンロード／キュー」から1つ選ぶ。
  * 絞り込み中はホームのタイトル自体がその名前（title）に変わり、
- * タイトルの左の戻るボタンで解除できる。
+ * タイトルの左の戻るボタンでも解除できる。
  * 表示上限50件は絞り込んだ結果に対して効く
  * （実際の取得は data/Database.kt のSQLで、ここの判定・並びと一致させる）。
  */
-enum class HomeFilter(val menuLabel: String, val title: String) {
-    /** 新着：再生済みでも再生途中でもないエピソード（未再生のみ）。 */
-    NEW_EPISODES("新着を表示", "新着"),
+enum class HomeFilter(val title: String) {
+    /**
+     * 新着：フィード更新で新しく見つかって、まだ既読になっていないもの。
+     * 再生を始める、「再生済みにする」、キューから外す、「すべて既読にする」
+     * のいずれかで既読になり、新着でなくなる。見た目の印は付けない。
+     */
+    NEW_EPISODES("新着"),
 
     /** ダウンロード済みフラグのものだけを表示する。 */
-    DOWNLOADED("ダウンロード済み", "ダウンロード"),
+    DOWNLOADED("ダウンロード"),
 
     /** キューに入っているものだけを、キューの順番で表示する。 */
-    QUEUED("キューに追加済み", "キュー"),
+    QUEUED("キュー"),
 }
 
 /** エピソードが絞り込みに当てはまるか。 */
 fun HomeFilter.matches(episode: Episode): Boolean = when (this) {
-    HomeFilter.NEW_EPISODES -> episode.playState == PlayState.UNPLAYED
+    HomeFilter.NEW_EPISODES -> episode.isNew
     HomeFilter.DOWNLOADED -> episode.downloaded
     HomeFilter.QUEUED -> episode.inQueue
+}
+
+/**
+ * ホームに表示するか（絞り込みと「再生済みを除く」の両方）。
+ * 「再生済みを除く」は絞り込みとは別のオン／オフで、オンのときは
+ * 再生済みエピソードを表示しない。キュー（再生済みは入らない）・
+ * ダウンロード（再生済みはファイル削除済み）では結果は変わらず、
+ * 実質効くのは通常表示（全件）のときだけ。新着は再生済みでも
+ * 残っている場合があり得るため、その分は除かれる。
+ * 実際の取得は data/Database.kt のSQLで、ここの判定と一致させる。
+ */
+fun homeEpisodeVisible(
+    episode: Episode,
+    filter: HomeFilter?,
+    excludePlayed: Boolean
+): Boolean {
+    if (excludePlayed && episode.playState == PlayState.PLAYED) return false
+    return filter?.matches(episode) ?: true
 }
 
 /**
@@ -50,14 +72,6 @@ fun HomeFilter.sorted(episodes: List<Episode>, shows: List<Show>): List<Episode>
             compareByDescending<Episode> { it.publishedAt }.thenBy { it.id }
         )
     }
-
-/**
- * メニューで絞り込み項目を選んだときの次の状態。
- * 別の項目を選ぶとそちらだけがオンになり（他は外れる）、
- * オンにしている項目をもう一度選ぶと解除（null）になる。
- */
-fun toggledHomeFilter(current: HomeFilter?, selected: HomeFilter): HomeFilter? =
-    if (current == selected) null else selected
 
 /**
  * 保存済みの絞り込み状態を読み戻す。

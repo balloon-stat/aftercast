@@ -49,10 +49,17 @@ class DeviceConnectionWatcher(context: Context) {
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            val removedIds = removedDevices.map { it.id }.toSet()
+            // まだ残っているBluetooth・有線の出力（車の通話用プロファイルだけが
+            // 消えた場合などに、接続直後の自動再生を止めないため）
+            val remainingKinds = audioManager
+                .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .filter { it.isSink && it.id !in removedIds }
+                .map { kindOf(it.type) }
             for (device in removedDevices) {
                 if (!device.isSink) continue
                 knownDeviceIds.remove(device.id)
-                if (shouldPauseOnDeviceRemoved(kindOf(device.type))) {
+                if (shouldPauseOnDeviceRemoved(kindOf(device.type), remainingKinds)) {
                     pausePlayback()
                 }
             }
@@ -62,7 +69,11 @@ class DeviceConnectionWatcher(context: Context) {
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                pausePlayback()
+                // Bluetooth音声出力がまだ残っている場合は、出力先の切り替えの
+                // 途中とみなして止めない（接続直後の自動再生を止めないため）
+                if (!hasBluetoothAudioOutput(appContext)) {
+                    pausePlayback()
+                }
             }
         }
     }

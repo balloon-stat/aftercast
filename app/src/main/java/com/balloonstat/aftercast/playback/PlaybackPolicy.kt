@@ -193,6 +193,21 @@ fun shouldAutoPlayOnDeviceAdded(kind: AudioDeviceKind): Boolean =
 fun shouldPauseOnDeviceRemoved(kind: AudioDeviceKind): Boolean =
     kind == AudioDeviceKind.BLUETOOTH || kind == AudioDeviceKind.WIRED
 
+/**
+ * 機器が切断されたときに一時停止するか（残っている出力機器も見る形）。
+ *
+ * 車のナビでは、音声用（A2DP）と通話用（SCO）など複数のBluetooth機器が
+ * 同時に現れ、接続の途中で片方だけ消えることがある。そのたびに止めると、
+ * 接続直後に自動再生が始まってもすぐ一時停止してしまう。Bluetoothや
+ * 有線の出力がまだ残っている間は止めず、無くなったときだけ止める。
+ */
+fun shouldPauseOnDeviceRemoved(
+    kind: AudioDeviceKind,
+    remainingKinds: Collection<AudioDeviceKind>
+): Boolean =
+    shouldPauseOnDeviceRemoved(kind) &&
+        remainingKinds.none { shouldPauseOnDeviceRemoved(it) }
+
 /** 通知の出し方。 */
 enum class NotificationMode {
     /** フォアグラウンドサービスとして出し、スワイプで消せない。 */

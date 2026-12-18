@@ -20,7 +20,7 @@ import com.balloonstat.aftercast.model.Show
  * 背景は白系に固定し、端末のダークテーマには追従しない
  * （2026-12-17、実機確認で黒背景だと分かりにくいため）。
  */
-class Palette(context: Context) {
+class Palette {
 
     val bg: Int = 0xFFFFFFFF.toInt()
     val surface2: Int = 0xFFF8F9FA.toInt()

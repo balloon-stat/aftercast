@@ -2,13 +2,16 @@ package com.balloonstat.aftercast
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -18,6 +21,9 @@ import android.widget.Toast
 import com.balloonstat.aftercast.link.feedUrlFromLink
 import com.balloonstat.aftercast.link.firstFeedUrlInText
 import com.balloonstat.aftercast.model.Show
+import com.balloonstat.aftercast.update.AppUpdater
+import com.balloonstat.aftercast.update.UPDATE_APK_NAME
+import com.balloonstat.aftercast.update.UpdateDecision
 import com.balloonstat.aftercast.ui.AppState
 import com.balloonstat.aftercast.ui.Controller
 import com.balloonstat.aftercast.ui.Palette
@@ -30,9 +36,9 @@ import com.balloonstat.aftercast.ui.homeScreen
 import com.balloonstat.aftercast.ui.libraryScreen
 import com.balloonstat.aftercast.ui.miniPlayer
 import com.balloonstat.aftercast.ui.playerScreen
-import com.balloonstat.aftercast.ui.queueSheet
 import com.balloonstat.aftercast.ui.showScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
+import com.balloonstat.aftercast.ui.updateDownloadProgressViews
 
 /**
  * aftercast 第6段階：Museからの購読登録。
@@ -40,7 +46,7 @@ import com.balloonstat.aftercast.ui.subscribeScreen
  * RSSのURLで購読して保存し、ホームと番組詳細に実データのエピソード一覧を表示、
  * ストリーミング再生と再生位置の保存・再開を行う。
  * 待ちは番組の優先順位（最優先／通常／低め）の高い順、同じ中ではキューに入れた順に再生し、
- * 最後まで聞いたら待ちの先頭へ自動で進む。待ち一覧は再生画面の「キュー」で見る。
+ * 最後まで聞いたら待ちの先頭へ自動で進む。待ち一覧はホームの「キュー」絞り込みで見る。
  * ライブラリは選んだフォルダ直下のMP3・m4aを一番下の優先順位で再生し、
  * 待ちがなくなったら停止位置から上から順にループ再生する。
  * 画面を閉じても再生は続き、通知とメディアセッション（Bluetooth・車載操作）は
@@ -48,6 +54,9 @@ import com.balloonstat.aftercast.ui.subscribeScreen
  * 購読リンク（aftercast://subscribe?url=...）、feed:// リンク、テキスト共有を
  * 受け取ると、フィードを取得してその番組の詳細を開く（自動では購読しない。
  * link/SubscribeLink.kt）。
+ * ホームのメニューの「アプリの更新」で、ダウンロードフォルダの
+ * aftercast.apk からアプリを更新できる（update/AppUpdater.kt。
+ * 更新が終わったらAPKは削除される）。
  *
  * 再生画面ではミニプレイヤーと下部タブを隠す。
  */
@@ -70,9 +79,6 @@ class MainActivity : Activity(), Controller {
     // 画面遷移（タブ切替、番組詳細を開く等）では先頭から表示する。
     private var contentKey: String? = null
 
-    // キューシートが開いたまま再描画されるときにスクロール位置を保つための目印
-    private var queueSheetShown: Boolean = false
-
     // 詳細モーダルが同じエピソードで開いたまま再描画されるときに
     // 説明文のスクロール位置を保つための目印（表示中のエピソードid）
     private var detailSheetShownId: String? = null
@@ -82,10 +88,21 @@ class MainActivity : Activity(), Controller {
     // 新しいScrollViewのscrollYはまだ0のため、実位置だけを読むと元の位置を
     // 失ってしまう。復元が済むまではこの予定値を優先して引き継ぐ。
     private var pendingContentScrollY: Int? = null
-    private var pendingQueueScrollY: Int? = null
     private var pendingDetailScrollY: Int? = null
 
     private val handler = Handler(Looper.getMainLooper())
+
+    // ダウンロードフォルダの aftercast.apk からの更新（update/AppUpdater.kt）
+    private val updater: AppUpdater by lazy { AppUpdater(this) }
+
+    // インストール許可の設定画面から戻ったときに、確認を出し直すための控え
+    private var pendingUpdateCheck: AppUpdater.Inspection.Checked? = null
+
+    // ダウンロードの進み具合だけが変わったときの受け取り。
+    // 画面全体は作り直さず、表示中のボタンのパーセントだけを差し替える。
+    private val downloadProgressCallback: (String) -> Unit = { episodeId ->
+        if (!isFinishing && !isDestroyed) updateDownloadProgress(episodeId)
+    }
 
     // 画面更新の集約。更新要求（再生側の状態変化通知、ボタン側の明示更新など）は
     // すべてrefresh()に集まるので、ここで次フレームへ遅延させて1回にまとめる。
@@ -111,7 +128,7 @@ class MainActivity : Activity(), Controller {
         // 画面回転などで作り直されても再生と状態を保つ。
         // 状態は再生サービスと共有する（AppState.get）。
         state = AppState.get(this)
-        palette = Palette(this)
+        palette = Palette()
 
         root = FrameLayout(this)
         val column = LinearLayout(this).apply {
@@ -150,6 +167,7 @@ class MainActivity : Activity(), Controller {
         setContentView(root)
 
         state.onChanged = { if (!isFinishing) refresh() }
+        state.onDownloadProgressChanged = downloadProgressCallback
         state.onToast = { message -> toast(message) }
         refreshNow()
         // 通知を押して開いた場合は再生画面を出す
@@ -158,6 +176,17 @@ class MainActivity : Activity(), Controller {
         // 画面回転などで作り直されたとき（savedInstanceState があるとき）は
         // 同じリンクをもう一度処理しない。
         if (savedInstanceState == null) handleSubscribeIntent(intent)
+
+        // 更新が終わっていたら、ダウンロードフォルダの aftercast.apk を削除する
+        // （インストール中はアプリが入れ替わるため、更新後の最初の起動で消す。
+        // キャンセルした場合は版が上がっていないのでファイルは残る）
+        if (savedInstanceState == null) {
+            updater.deleteUpdateApkIfUpdated {
+                if (!isFinishing && !isDestroyed) {
+                    toast("更新が終わったため $UPDATE_APK_NAME を削除しました")
+                }
+            }
+        }
 
         // 起動時に購読フィードを一度だけ更新する（ポーリングはしない）
         if (!startupRefreshDone) {
@@ -225,7 +254,6 @@ class MainActivity : Activity(), Controller {
                 show != null -> {
                     // 開いていたシートは閉じて番組詳細を出す
                     state.addSheetOpen = false
-                    state.queueSheetOpen = false
                     openShow(show)
                     if (alreadySubscribed) toast("既に購読しています")
                 }
@@ -247,6 +275,9 @@ class MainActivity : Activity(), Controller {
             state.saveCurrentPosition()
             state.lastNormalFinishAtMs = System.currentTimeMillis()
             state.onChanged = null
+            if (state.onDownloadProgressChanged === downloadProgressCallback) {
+                state.onDownloadProgressChanged = null
+            }
             state.onToast = null
         }
         super.onDestroy()
@@ -261,6 +292,19 @@ class MainActivity : Activity(), Controller {
         if (refreshPending) return
         refreshPending = true
         handler.post(refreshRunnable)
+    }
+
+    /**
+     * ダウンロードの進み具合だけを、表示中のボタンに反映する。
+     * 画面全体は作り直さないため、スクロール位置もそのまま保たれる。
+     * 対象は本文（ホーム・番組詳細・再生画面）とシート（詳細モーダル）の中。
+     * 開始・中止・完了などの状態の変化では、従来どおり refresh() で描き直す。
+     */
+    private fun updateDownloadProgress(episodeId: String) {
+        if (!::contentHolder.isInitialized || !::sheetHolder.isInitialized) return
+        val percent = state.downloader.progressOf(episodeId)?.percent ?: return
+        updateDownloadProgressViews(contentHolder, episodeId, percent)
+        updateDownloadProgressViews(sheetHolder, episodeId, percent)
     }
 
     /** 予約済みの更新を取り消して、今すぐ描き直す（画面遷移と起動時）。 */
@@ -339,36 +383,11 @@ class MainActivity : Activity(), Controller {
         }
 
         // 追加シートは開いている間、入力内容を保つため描き直さない。
-        // キューシートと詳細モーダルは入力が無いので、状態に合わせて描き直す。
+        // 詳細モーダルは入力が無いので、状態に合わせて描き直す。
         // 詳細モーダルは番組詳細の上に重ねるだけなので、開閉の前後で
         // 番組詳細は同じ画面の再描画となり、スクロール位置が保たれる。
         val sheetShown = sheetHolder.visibility == View.VISIBLE && sheetHolder.childCount > 0
         when {
-            state.queueSheetOpen -> {
-                // 開いたままの再描画（キューから外す、再生状態の変化等）では
-                // スクロール位置を保つ。復元待ちの予定値があればそれを引き継ぐ。
-                val savedSheetScrollY = if (queueSheetShown) {
-                    pendingQueueScrollY ?: findScrollView(sheetHolder)?.scrollY ?: 0
-                } else {
-                    pendingQueueScrollY = null
-                    0
-                }
-                sheetHolder.visibility = View.VISIBLE
-                sheetHolder.removeAllViews()
-                val sheet = queueSheet(this, palette, this)
-                sheetHolder.addView(sheet)
-                val sheetScroll = findScrollView(sheet)
-                if (savedSheetScrollY > 0 && sheetScroll != null) {
-                    pendingQueueScrollY = savedSheetScrollY
-                    restoreScroll(sheetScroll, savedSheetScrollY) {
-                        if (pendingQueueScrollY == savedSheetScrollY) {
-                            pendingQueueScrollY = null
-                        }
-                    }
-                } else {
-                    pendingQueueScrollY = null
-                }
-            }
             state.detailEpisodeId != null -> {
                 // 同じエピソードのままの再描画（モーダル内のボタン操作、
                 // 再生状態の変化等）では説明文のスクロール位置を保つ。
@@ -405,11 +424,9 @@ class MainActivity : Activity(), Controller {
                 sheetHolder.removeAllViews()
             }
         }
-        queueSheetShown = state.queueSheetOpen
         detailSheetShownId = state.detailEpisodeId
-        requestNotificationPermissionIfPlaying()
+        requestNotificationPermissionIfNeeded()
         // 閉じたシートの復元予定は残さない（次に開いたときは先頭から）
-        if (!state.queueSheetOpen) pendingQueueScrollY = null
         if (state.detailEpisodeId == null) pendingDetailScrollY = null
     }
 
@@ -444,11 +461,12 @@ class MainActivity : Activity(), Controller {
     }
 
     /**
-     * 通知の許可を、再生を始めたときに一度だけ求める（Android 13以降）。
-     * 許可されなくても再生自体はできる（通知が出ないだけ）。
+     * 通知の許可を、再生またはダウンロードを始めたときに一度だけ求める
+     * （Android 13以降）。許可されなくても再生・ダウンロード自体はできる
+     * （通知が出ないだけ）。
      */
-    private fun requestNotificationPermissionIfPlaying() {
-        if (!state.isPlaying) return
+    private fun requestNotificationPermissionIfNeeded() {
+        if (!state.isPlaying && !state.hasDownloadWork) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
@@ -470,7 +488,6 @@ class MainActivity : Activity(), Controller {
         state.tab = tab
         state.screen = Screen.TAB
         state.addSheetOpen = false
-        state.queueSheetOpen = false
         state.detailEpisodeId = null
         refreshNow()
     }
@@ -511,22 +528,193 @@ class MainActivity : Activity(), Controller {
         }
     }
 
+    /**
+     * アプリの更新（ホームのメニューから）。
+     * 全ファイルアクセスの許可をもらって、ダウンロードフォルダの
+     * aftercast.apk を直接確認し、新しい版であれば確認ダイアログを
+     * 出してインストール画面を開く（ファイルの選び直しは不要）。
+     * 許可が無い場合は説明ダイアログから設定画面へ案内し、
+     * 許可して戻ってきたら更新確認を続ける。
+     */
+    override fun startAppUpdate() {
+        if (!updater.hasAllFilesAccess()) {
+            explainAllFilesAccess()
+            return
+        }
+        checkUpdateFile()
+    }
+
+    /** ダウンロードフォルダの aftercast.apk を確認する。 */
+    private fun checkUpdateFile() {
+        toast("更新用ファイルを確認しています")
+        updater.inspect { inspection ->
+            if (isFinishing || isDestroyed) return@inspect
+            when (inspection) {
+                is AppUpdater.Inspection.FileUnavailable ->
+                    showUpdateMessage(
+                        "ダウンロードフォルダに $UPDATE_APK_NAME がありません。"
+                    )
+                is AppUpdater.Inspection.Unreadable ->
+                    showUpdateMessage(
+                        "$UPDATE_APK_NAME を読み取れませんでした。" +
+                            "ファイルが壊れていないか確認してください。"
+                    )
+                is AppUpdater.Inspection.Checked -> handleUpdateCheck(inspection)
+            }
+        }
+    }
+
+    /** 全ファイルアクセスの許可が無いときの説明と設定画面への案内。 */
+    private fun explainAllFilesAccess() {
+        AlertDialog.Builder(this)
+            .setTitle("アプリの更新")
+            .setMessage(
+                "ダウンロードフォルダの $UPDATE_APK_NAME を確認するには、" +
+                    "「すべてのファイルへのアクセス」の許可が必要です。" +
+                    "設定画面で許可してから戻ってください。" +
+                    "許可は保持されるので、次回からはこのメニューを選ぶだけで" +
+                    "確認できます。許可しない場合は更新できません。"
+            )
+            .setPositiveButton("設定を開く") { _, _ ->
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, REQUEST_ALL_FILES_ACCESS)
+                } catch (e: Exception) {
+                    toast("設定画面を開けませんでした")
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    /** 確認結果に応じて、更新の確認ダイアログか理由の表示を出す。 */
+    private fun handleUpdateCheck(checked: AppUpdater.Inspection.Checked) {
+        when (checked.decision) {
+            UpdateDecision.READY -> {
+                AlertDialog.Builder(this)
+                    .setTitle("アプリの更新")
+                    .setMessage(
+                        "現在の版 ${checked.current.versionName} → " +
+                            "新しい版 ${checked.apkVersionName} に更新しますか。" +
+                            "更新が終わったら $UPDATE_APK_NAME は削除されます。"
+                    )
+                    .setPositiveButton("更新する") { _, _ -> startInstall(checked) }
+                    .setNegativeButton("キャンセル", null)
+                    .show()
+            }
+            UpdateDecision.WRONG_PACKAGE -> showUpdateMessage(
+                "$UPDATE_APK_NAME はaftercastのファイルではありません。" +
+                    "更新は行いません。"
+            )
+            UpdateDecision.SIGNATURE_MISMATCH -> showUpdateMessage(
+                "$UPDATE_APK_NAME の署名が現在のアプリと一致しません。" +
+                    "上書きインストールできないため、更新は行いません。"
+            )
+            UpdateDecision.SAME_VERSION -> showUpdateMessage(
+                "$UPDATE_APK_NAME は現在の版 ${checked.current.versionName} と" +
+                    "同じ版です。更新は行いません。"
+            )
+            UpdateDecision.OLDER_VERSION -> showUpdateMessage(
+                "$UPDATE_APK_NAME（${checked.apkVersionName}）は現在の版 " +
+                    "${checked.current.versionName} より古い版です。" +
+                    "更新は行いません。"
+            )
+        }
+    }
+
+    private fun showUpdateMessage(message: String) {
+        AlertDialog.Builder(this)
+            .setTitle("アプリの更新")
+            .setMessage(message)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    /**
+     * インストール画面を開く。「このアプリからのインストールを許可」が
+     * 無い場合は設定画面へ案内し、戻ってきたら確認を出し直す。
+     * 開く前に更新前・更新先の版を記録しておき、更新後の最初の起動で
+     * APKを削除する（キャンセルした場合はファイルが残る）。
+     */
+    private fun startInstall(checked: AppUpdater.Inspection.Checked) {
+        if (!updater.canInstall()) {
+            pendingUpdateCheck = checked
+            AlertDialog.Builder(this)
+                .setTitle("アプリの更新")
+                .setMessage(
+                    "更新するには「このアプリからのインストールを許可」が必要です。" +
+                        "設定画面で許可してから戻ってください。"
+                )
+                .setPositiveButton("設定を開く") { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQUEST_INSTALL_PERMISSION)
+                    } catch (e: Exception) {
+                        pendingUpdateCheck = null
+                        toast("設定画面を開けませんでした")
+                    }
+                }
+                .setNegativeButton("キャンセル") { _, _ -> pendingUpdateCheck = null }
+                .show()
+            return
+        }
+        updater.recordPendingUpdate(
+            checked.current.versionCode, checked.apkVersionCode
+        )
+        try {
+            startActivity(updater.installIntent())
+        } catch (e: Exception) {
+            toast("インストール画面を開けませんでした")
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_LIBRARY_FOLDER) return
-        val uri = data?.data ?: return
-        if (resultCode != RESULT_OK) return
-        try {
-            contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (e: SecurityException) {
-            // 許可を保持できなくても、今回の選択分は読める場合があるため続ける
+        when (requestCode) {
+            REQUEST_LIBRARY_FOLDER -> {
+                val uri = data?.data ?: return
+                if (resultCode != RESULT_OK) return
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (e: SecurityException) {
+                    // 許可を保持できなくても、今回の選択分は読める場合があるため続ける
+                }
+                state.setLibraryFolder(uri)
+                refresh()
+            }
+            REQUEST_ALL_FILES_ACCESS -> {
+                if (updater.hasAllFilesAccess()) {
+                    // 許可されたら、更新確認を続ける
+                    checkUpdateFile()
+                } else {
+                    showUpdateMessage(
+                        "「すべてのファイルへのアクセス」が許可されていないため、" +
+                            "更新できません。更新する場合は、もう一度「アプリの更新」を" +
+                            "選んで設定画面で許可してください。"
+                    )
+                }
+            }
+            REQUEST_INSTALL_PERMISSION -> {
+                val checked = pendingUpdateCheck
+                pendingUpdateCheck = null
+                if (checked != null && updater.canInstall()) {
+                    // 許可されたら、更新の確認を出し直す
+                    handleUpdateCheck(checked)
+                }
+            }
         }
-        state.setLibraryFolder(uri)
-        refresh()
     }
 
     override fun goBack() {
@@ -534,10 +722,6 @@ class MainActivity : Activity(), Controller {
             state.detailEpisodeId != null -> {
                 // モーダルを閉じるだけ。番組詳細のスクロール位置は保たれる
                 state.detailEpisodeId = null
-                refreshNow()
-            }
-            state.queueSheetOpen -> {
-                state.queueSheetOpen = false
                 refreshNow()
             }
             state.addSheetOpen -> {
@@ -577,6 +761,8 @@ class MainActivity : Activity(), Controller {
 
         private const val REQUEST_LIBRARY_FOLDER = 4001
         private const val REQUEST_NOTIFICATION_PERMISSION = 4002
+        private const val REQUEST_ALL_FILES_ACCESS = 4003
+        private const val REQUEST_INSTALL_PERMISSION = 4004
         private const val KEY_NOTIFICATION_PERMISSION_ASKED =
             "notification_permission_asked"
         private var startupRefreshDone: Boolean = false

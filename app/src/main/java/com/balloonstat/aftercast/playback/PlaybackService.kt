@@ -76,6 +76,9 @@ class PlaybackService : Service() {
         }
     }
 
+    // MediaSessionのフラグとメディアボタン受信部品の指定は非推奨だが、
+    // セッションが動いていないときのメディアボタン受け取りに使うため残す
+    @Suppress("DEPRECATION")
     override fun onCreate() {
         super.onCreate()
         state = AppState.get(this)
@@ -127,17 +130,20 @@ class PlaybackService : Service() {
             }
             ACTION_AUTO_PLAY_WHEN_READY -> {
                 // Bluetoothの音声プロファイル接続待ち。接続したら機器監視が
-                // 自動再生を始めるので、ここでは現在の状態に合わせるだけ。
-                // もともと通知が出ていた場合はそのまま残し、この待ちのために
-                // 起こした場合だけ、一定時間たっても始まらなければ終わる。
+                // 自動再生を始めるのが基本だが、機器監視が取りこぼす場合がある
+                // （プロセス起動時点で既に接続済みとして覚えてしまった場合など）。
+                // そのため、待ちの途中で一度だけ出力先を確認し、Bluetooth音声
+                // 出力が現れていてまだ再生していなければ、ここから自動再生する。
+                // 一定時間たっても現れなければ、この待ちのために起こした場合
+                // だけ終わる（もともと通知が出ていた場合はそのまま残す）。
                 val wasActive = session.isActive
                 update()
-                if (!wasActive && !autoPlayWaitScheduled) {
+                if (!autoPlayWaitScheduled) {
                     autoPlayWaitScheduled = true
-                    handler.postDelayed({
-                        autoPlayWaitScheduled = false
-                        if (!state.isPlaying && !shuttingDown) shutdown()
-                    }, AUTO_PLAY_WAIT_MS)
+                    handler.postDelayed(
+                        { checkAutoPlayWait(wasActive, isFinal = false) },
+                        AUTO_PLAY_CHECK_MS
+                    )
                 }
             }
             ACTION_PLAY -> {
@@ -201,6 +207,37 @@ class PlaybackService : Service() {
             session.release()
         }
         super.onDestroy()
+    }
+
+    /**
+     * Bluetoothの音声プロファイル接続待ちの確認（待ちの途中と最後に1回ずつ）。
+     * Bluetooth音声出力が現れていてまだ再生していなければ自動再生する。
+     * 機器監視（DeviceConnectionWatcher）が接続を取りこぼした場合の受け皿で、
+     * ポーリングはしない。
+     */
+    private fun checkAutoPlayWait(wasActive: Boolean, isFinal: Boolean) {
+        if (shuttingDown || state.isPlaying) {
+            autoPlayWaitScheduled = false
+            return
+        }
+        if (DeviceConnectionWatcher.hasBluetoothAudioOutput(this)) {
+            autoPlayWaitScheduled = false
+            if (state.playForAutoPlay()) {
+                update()
+            } else if (!wasActive) {
+                shutdown()
+            }
+            return
+        }
+        if (isFinal) {
+            autoPlayWaitScheduled = false
+            if (!wasActive) shutdown()
+        } else {
+            handler.postDelayed(
+                { checkAutoPlayWait(wasActive, isFinal = true) },
+                AUTO_PLAY_WAIT_MS - AUTO_PLAY_CHECK_MS
+            )
+        }
     }
 
     /** ユーザーが自分で一時停止したとき（フォーカスが戻っても再開しない）。 */
@@ -517,6 +554,9 @@ class PlaybackService : Service() {
 
         private const val DUCK_VOLUME = 0.2f
         private const val AUTO_PLAY_WAIT_MS = 15_000L
+
+        // 音声プロファイル接続待ちの途中で出力先を確認するまでの時間
+        private const val AUTO_PLAY_CHECK_MS = 3_000L
 
         /**
          * 再生が始まったときにサービスを起こす（AppStateから呼ばれる）。

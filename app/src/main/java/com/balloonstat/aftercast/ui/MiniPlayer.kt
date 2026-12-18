@@ -7,12 +7,15 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import com.balloonstat.aftercast.R
+import com.balloonstat.aftercast.playback.SleepTimerOption
 
 /**
  * ミニプレイヤー（初期の形、2026-12-18に見本を承認）。
  * 画面幅いっぱいの平らなバーで、背景は下部タブと同じ色。
  * 左にアートワーク、中央にエピソード名と番組名、右に再生／一時停止だけを置き、
  * 下端に細い進み具合バーを置く。
+ * スリープタイマーがオンのときは、番組名の横に青い文字で残り時間を出す
+ * （再生画面を閉じていても確認できるように。表示はミニプレイヤーのみ）。
  * バー自体を押すと再生画面へ移り、再生／一時停止を押したときは移らない。
  */
 fun miniPlayer(context: Context, palette: Palette, controller: Controller): View {
@@ -51,6 +54,18 @@ fun miniPlayer(context: Context, palette: Palette, controller: Controller): View
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
     )
+    // 番組名（ライブラリではフォルダ名）の横に、スリープタイマーが
+    // オンときだけ青い文字で残り時間を出す。高さは変えない。
+    fun sleepTimerText(): String = when (state.sleepTimerOption) {
+        SleepTimerOption.OFF -> ""
+        SleepTimerOption.END_OF_EPISODE -> "スリープタイマー エピソード終了時"
+        else -> "スリープタイマー 残り ${state.sleepTimerLabel()}"
+    }
+    val subRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, palette.dp(context, 4), 0, 0)
+    }
     val showName = textView(
         context, palette,
         if (state.isBuffering) "読み込み中…" else state.currentShowName,
@@ -58,9 +73,31 @@ fun miniPlayer(context: Context, palette: Palette, controller: Controller): View
     ).apply {
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
-        setPadding(0, palette.dp(context, 4), 0, 0)
+        // 番組名が長くてもスリープタイマー表示が押し出されないよう上限を付ける
+        // （画面幅からアートワーク・再生ボタン・余白・タイマー表示分を引いた残り）
+        if (state.sleepTimerOption != SleepTimerOption.OFF) {
+            val screenWidthDp = context.resources.displayMetrics.widthPixels /
+                context.resources.displayMetrics.density
+            maxWidth = palette.dp(
+                context,
+                (screenWidthDp - 56 - 60 - 14 - 8 - 12 - 8 - 175).toInt().coerceAtLeast(60)
+            )
+        }
     }
-    copy.addView(showName)
+    subRow.addView(showName)
+    val sleepTimer = textView(
+        context, palette, sleepTimerText(), 12f, palette.blue, medium = true
+    ).apply {
+        maxLines = 1
+        visibility = if (state.sleepTimerOption == SleepTimerOption.OFF) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
+        setPadding(palette.dp(context, 10), 0, 0, 0)
+    }
+    subRow.addView(sleepTimer)
+    copy.addView(subRow)
     row.addView(
         copy,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -100,6 +137,16 @@ fun miniPlayer(context: Context, palette: Palette, controller: Controller): View
     val ticker = object : Runnable {
         override fun run() {
             progress.fraction = state.progress
+            // スリープタイマーの残り時間は表示部品だけを更新する
+            // （画面全体を作り直さない）
+            val text = sleepTimerText()
+            if (sleepTimer.text.toString() != text) {
+                sleepTimer.text = text
+            }
+            val visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+            if (sleepTimer.visibility != visibility) {
+                sleepTimer.visibility = visibility
+            }
             progress.postDelayed(this, 500)
         }
     }

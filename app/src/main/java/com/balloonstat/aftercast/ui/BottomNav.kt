@@ -37,8 +37,10 @@ fun bottomNav(context: Context, palette: Palette, controller: Controller): View 
         Tab.SUBSCRIBE to R.drawable.ic_rss,
         Tab.LIBRARY to R.drawable.ic_library
     )
+    // 番組画面は購読画面の下位の画面として、購読タブを選択状態にする
+    val selectedTab = if (state.screen == Screen.SHOW) Tab.SUBSCRIBE else state.tab
     items.forEach { (tab, iconRes) ->
-        val selected = state.tab == tab && state.screen == Screen.TAB
+        val selected = selectedTab == tab
         val item = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL

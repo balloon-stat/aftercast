@@ -8,7 +8,13 @@
     <!-- バックグラウンド再生（フォアグラウンドサービス）と通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- ダウンロードフォルダの aftercast.apk からアプリを更新する。
+         全ファイルアクセスでダウンロードフォルダを直接見る（選び直し不要） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <!-- Bluetooth機器の接続・切断の検知（機器の名前やアドレスは読まない） -->
     <uses-permission
@@ -67,11 +73,24 @@
             </intent-filter>
         </activity>
 
+        <!-- 更新用APKの写しをインストール画面へ渡す（update/UpdateFileProvider.kt） -->
+        <provider
+            android:name=".update.UpdateFileProvider"
+            android:authorities="com.balloonstat.aftercast.updatefiles"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- バックグラウンド再生と通知・メディアセッション -->
         <service
             android:name=".playback.PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- エピソードのダウンロード（画面を閉じても続ける） -->
+        <service
+            android:name=".download.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Bluetooth機器の接続で自動再生し、切断で一時停止する -->
         <receiver

@@ -52,18 +52,21 @@ data class Episode(
     val playState: PlayState = PlayState.UNPLAYED,
     val inQueue: Boolean = false,
     val downloaded: Boolean = false,
-    /** 新着（フィード更新で見つかり、まだ再生・スキップしていない）。表示はデフォルトのまま。 */
+    /**
+     * 新着（フィード更新で新しく見つかり、まだ既読でない）。
+     * 再生開始、「再生済みにする」、キューから外す、「すべて既読にする」で
+     * 既読になる。見た目の印は付けず、表示はデフォルトのまま。
+     */
     val isNew: Boolean = false,
     /** キューに入れた順の連番（大きいほど後から入れた）。0は未割り当て。 */
     val queueSeq: Long = 0L,
+    /** ダウンロードしたファイルの大きさ（バイト）。未ダウンロードは0。 */
+    val downloadSize: Long = 0L,
 ) {
     val remainingMin: Int
         get() = if (durationSec <= 0) 0 else maxOf(1, (durationSec - positionSec + 59) / 60)
     val durationMin: Int
         get() = if (durationSec <= 0) 0 else maxOf(1, (durationSec + 59) / 60)
-    val progress: Float
-        get() = if (durationSec <= 0) 0f else positionSec.toFloat() / durationSec
-
     /** ホームの日付表示（今日／昨日／M月d日）。 */
     val dateLabel: String get() = dateLabelOf(publishedAt)
     val dayLabel: String get() = dayLabelOf(publishedAt)

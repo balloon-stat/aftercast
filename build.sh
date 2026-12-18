@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# aftercast APKのビルド（現在は第6段階：Museからの購読登録）。
+# aftercast APKのビルド（現在は第9段階：ダウンロードフォルダのAPKから更新）。
 #
 # このVMでは Java のTCP接続が遮断されていて Gradle が依存関係を取得できないため、
 # Kotlinコンパイラと Android SDK の道具（aapt2 / d8 / zipalign / apksigner）で
@@ -18,9 +18,9 @@ KOTLINC="$TOOLS/kotlinc/bin/kotlinc"
 KOTLIN_STDLIB="$TOOLS/kotlinc/lib/kotlin-stdlib.jar"
 
 PACKAGE="com.balloonstat.aftercast"
-VERSION_CODE=24
-VERSION_NAME="0.6-step6b"
-OUTPUT="aftercast-step6.apk"
+VERSION_CODE=41
+VERSION_NAME="0.9-step9k"
+OUTPUT="aftercast-step9.apk"
 
 WORK=build/manual
 rm -rf "$WORK"
@@ -71,4 +71,9 @@ fi
     --ks-pass pass:android --key-pass pass:android \
     --out "$OUTPUT" "$WORK/aligned.apk"
 
+# 配布名は aftercast.apk に固定する（ダウンロードフォルダで上書きされ、
+# アプリの更新機能がこの名前のファイルを探すため）
+cp "$OUTPUT" aftercast.apk
+
 echo "APK: $(pwd)/$OUTPUT"
+echo "APK: $(pwd)/aftercast.apk"

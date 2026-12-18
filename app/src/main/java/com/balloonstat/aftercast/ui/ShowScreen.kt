@@ -3,11 +3,10 @@ package com.balloonstat.aftercast.ui
 import android.content.Context
 import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.balloonstat.aftercast.R
+import com.balloonstat.aftercast.data.descriptionPlainText
 import com.balloonstat.aftercast.model.Episode
 import com.balloonstat.aftercast.model.PlayState
 import com.balloonstat.aftercast.model.Priority
@@ -15,7 +14,7 @@ import com.balloonstat.aftercast.model.Show
 
 /**
  * 番組詳細。大きなアートワーク、番組名、配信者、説明、
- * 購読ボタン、通知、番組設定、優先順位の設定、エピソード一覧。
+ * 購読ボタン、優先順位の設定、エピソード一覧。
  */
 fun showScreen(context: Context, palette: Palette, controller: Controller, show: Show): View {
     val state = controller.state
@@ -24,7 +23,7 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
         setBackgroundColor(palette.bg)
     }
 
-    // ヘッダー：戻る、番組、共有、その他
+    // ヘッダー：戻る、番組、共有
     val header = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -57,23 +56,6 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
             }
         }
     )
-    header.addView(
-        iconButton(context, palette, R.drawable.ic_more, palette.text, "その他の操作") { anchor ->
-            showPopupMenu(
-                anchor, palette,
-                listOf(
-                    "フィードの更新" to {
-                        if (state.refreshing) {
-                            controller.toast("フィードを更新中です")
-                        } else {
-                            controller.toast("フィードを更新しています")
-                            state.refreshFeed(show)
-                        }
-                    }
-                )
-            )
-        }
-    )
     root.addView(header)
 
     val scroll = ScrollView(context).apply { isFillViewport = true }
@@ -104,8 +86,10 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
         publisher.setPadding(0, palette.dp(context, 6), 0, 0)
         copy.addView(publisher)
     }
-    if (show.description.isNotBlank()) {
-        val description = textView(context, palette, show.description, 14f, palette.muted).apply {
+    if (descriptionPlainText(show.description).isNotBlank()) {
+        val description = descriptionTextView(
+            context, palette, show.description, 14f, palette.muted
+        ).apply {
             setLineSpacing(0f, 1.35f)
             maxLines = 6
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -119,7 +103,7 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
     )
     content.addView(showHeader)
 
-    // 購読ボタン、通知、番組設定
+    // 購読ボタン
     val actions = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -159,12 +143,6 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
         subscribeButton,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
-    actions.addView(borderedIconButton(context, palette, R.drawable.ic_bell, "通知") {
-        controller.toast("通知の設定は今後の段階で用意します")
-    })
-    actions.addView(borderedIconButton(context, palette, R.drawable.ic_settings, "番組設定") {
-        controller.toast("番組設定は今後の段階で用意します")
-    })
     content.addView(actions)
 
     // 優先順位の設定（最優先／通常／低め）
@@ -215,8 +193,7 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
     priorityBlock.addView(options)
     val priorityNote = textView(
         context, palette,
-        "待ちのエピソードは、優先順位の高い番組から先に再生します。" +
-            "最優先は1つの番組だけに付けられます。",
+        "優先順位の高い番組から先に再生します。",
         12f, palette.muted
     ).apply {
         setLineSpacing(0f, 1.35f)
@@ -237,15 +214,6 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
     sectionHeading.addView(
         textView(context, palette, "エピソード", 18f, palette.text, bold = true),
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    )
-    sectionHeading.addView(
-        textView(context, palette, "新しい順", 14f, palette.blue, medium = true).apply {
-            isClickable = true
-            setPadding(palette.dp(context, 8), palette.dp(context, 6), palette.dp(context, 8), palette.dp(context, 6))
-            setOnClickListener {
-                controller.toast("並び替えは今後の段階で用意します")
-            }
-        }
     )
     content.addView(sectionHeading)
 
@@ -294,33 +262,6 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
     )
     return root
-}
-
-private fun borderedIconButton(
-    context: Context,
-    palette: Palette,
-    iconRes: Int,
-    contentDescription: String,
-    onClick: () -> Unit
-): View {
-    val size = palette.dp(context, 44)
-    val frame = FrameLayout(context).apply {
-        layoutParams = LinearLayout.LayoutParams(size, size).apply {
-            leftMargin = palette.dp(context, 10)
-        }
-        background = roundedBorder(palette.bg, palette.border, 22, context, palette)
-        isClickable = true
-        isFocusable = true
-        this.contentDescription = contentDescription
-        setOnClickListener { onClick() }
-    }
-    val icon = ImageView(context).apply {
-        setImageResource(iconRes)
-        imageTintList = android.content.res.ColorStateList.valueOf(palette.text)
-    }
-    val iconSize = palette.dp(context, 22)
-    frame.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
-    return frame
 }
 
 /**
@@ -401,8 +342,9 @@ private fun showEpisodeRow(
         setPadding(0, palette.dp(context, 5), 0, 0)
     }
     copy.addView(title)
-    if (episode.description.isNotBlank()) {
-        val description = textView(context, palette, episode.description, 13f, palette.muted).apply {
+    val plainDescription = descriptionPlainText(episode.description)
+    if (plainDescription.isNotBlank()) {
+        val description = textView(context, palette, plainDescription, 13f, palette.muted).apply {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.3f)
@@ -426,7 +368,7 @@ private fun showEpisodeRow(
     actions.addView(
         smallIconButton(
             context, palette,
-            if (inQueue) R.drawable.ic_check_circle else R.drawable.ic_queue_add,
+            if (inQueue) R.drawable.ic_queue_checked else R.drawable.ic_queue_add,
             if (inQueue) palette.blue else palette.muted,
             if (inQueue) "キューに追加済み" else "キューに追加"
         ) {
@@ -435,18 +377,7 @@ private fun showEpisodeRow(
         }
     )
 
-    val downloaded = state.downloadedIds.contains(episode.id)
-    actions.addView(
-        smallIconButton(
-            context, palette,
-            if (downloaded) R.drawable.ic_check_circle else R.drawable.ic_download,
-            if (downloaded) palette.blue else palette.muted,
-            if (downloaded) "ダウンロード済み" else "ダウンロード"
-        ) {
-            state.toggleDownloaded(episode)
-            controller.refresh()
-        }
-    )
+    actions.addView(downloadButton(context, palette, controller, episode))
     row.addView(actions)
     return row
 }

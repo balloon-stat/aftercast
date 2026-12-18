@@ -9,13 +9,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import com.balloonstat.aftercast.R
+import com.balloonstat.aftercast.playback.SleepTimerOption
+import com.balloonstat.aftercast.playback.sleepTimerMenuOptions
+import com.balloonstat.aftercast.playback.sleepTimerToggled
 
 /**
  * 再生画面。大きなアートワーク、シークバー、再生速度、
  * 10秒戻る／再生・一時停止／30秒進む、スリープタイマー、
- * キュー・保存・共有・詳細、エピソードの説明。
- * ライブラリのファイルでは、フォルダ名とファイル名を表示し、
- * 下段の道具は「キュー」だけにする（保存・共有・詳細はエピソード用）。
+ * エピソードの説明。
+ * ライブラリのファイルでは、フォルダ名とファイル名を表示する。
  * この画面ではミニプレイヤーと下部タブを隠す（MainActivity側）。
  * 実際の再生に連動する。
  */
@@ -23,12 +25,30 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     val state = controller.state
     val show = state.currentArtShow
 
+    // 番組画像・エピソード名・番組名のタップで番組画面へ移る
+    // （再生画面は閉じる。再生は止めない）。ライブラリ再生中は
+    // ライブラリ画面へ移る。
+    val openShowOrLibrary: () -> Unit = {
+        if (state.source == Source.LIBRARY) {
+            controller.showTab(Tab.LIBRARY)
+        } else {
+            state.currentEpisode?.let { state.showById(it.showId) }
+                ?.let { controller.openShow(it) }
+        }
+    }
+    fun View.tapToShowOrLibrary(description: String): View = apply {
+        isClickable = true
+        isFocusable = true
+        contentDescription = description
+        setOnClickListener { openShowOrLibrary() }
+    }
+
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(palette.bg)
     }
 
-    // ヘッダー：閉じる、再生中＋番組名、その他
+    // ヘッダー：閉じる、再生中＋番組名
     val header = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -57,16 +77,18 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-        }
+        }.tapToShowOrLibrary(
+            if (state.source == Source.LIBRARY) "ライブラリ画面を開く" else "番組画面を開く"
+        )
     )
     header.addView(
         headerCopy,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
+    // 閉じるボタンと対になる空きを置き、見出しを画面中央に保つ
     header.addView(
-        iconButton(context, palette, R.drawable.ic_more, palette.text, "その他の操作") {
-            controller.toast("その他の操作は今後の段階で用意します")
-        }
+        View(context),
+        LinearLayout.LayoutParams(palette.dp(context, 48), 1)
     )
     root.addView(header)
 
@@ -86,6 +108,9 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     val artSize = minOf(300, (screenWidthDp - 48).toInt()).coerceAtLeast(200)
     content.addView(
         artwork(context, palette, show, artSize, labelSizeSp = 30f, radiusDp = 16)
+            .tapToShowOrLibrary(
+                if (state.source == Source.LIBRARY) "ライブラリ画面を開く" else "番組画面を開く"
+            )
     )
 
     // タイトルと番組名
@@ -97,12 +122,19 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
-    }
+    }.tapToShowOrLibrary(
+        if (state.source == Source.LIBRARY) "ライブラリ画面を開く" else "番組画面を開く"
+    )
     content.addView(title)
     val showName = textView(context, palette, state.currentShowName, 15f, palette.muted).apply {
         gravity = Gravity.CENTER
-        setPadding(0, palette.dp(context, 8), 0, 0)
-    }
+        setPadding(
+            palette.dp(context, 16), palette.dp(context, 8),
+            palette.dp(context, 16), palette.dp(context, 4)
+        )
+    }.tapToShowOrLibrary(
+        if (state.source == Source.LIBRARY) "ライブラリ画面を開く" else "番組画面を開く"
+    )
     content.addView(showName)
 
     // シークバーと再生時間
@@ -150,9 +182,8 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
     // 再生ボタンの中央が画面の横方向の真ん中に来るよう、左右のボタン群を
     // 同じ重み（weight 1）の領域に入れて対称に置く。左右の領域が同じ幅に
     // なるため、画面幅によらず再生ボタンは中央に来る。
-    // ボタンの間隔は、再生速度−10秒戻る／30秒進む−スリープタイマーが6dp、
-    // 10秒戻る−再生／再生−30秒進むが16dp（間隔を広げるため、
-    // 両脇のボタンのタップ範囲は56dpから48dpにした。アイコンの大きさは同じ）。
+    // ボタンの間隔は、再生速度−10秒戻る／30秒進む−スリープタイマーが12dp、
+    // 10秒戻る−再生／再生−30秒進むが24dp（両脇のボタンのタップ範囲は48dp）。
     val controls = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -176,12 +207,15 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         )
     }
 
-    fun speedLabel(): String {
-        val speed = state.speeds[state.speedIndex]
-        return if (speed == 1.0f) "1.0×" else "${speed}×".replace(".0×", "×")
-    }
+    // ボタン表示は従来どおり（2.0倍は「2×」）。
+    fun speedLabel(speed: Float): String =
+        if (speed == 1.0f) "1.0×" else "${speed}×".replace(".0×", "×")
+
+    // メニューの選択肢は小数1桁まで出す（「1.0×／1.25×／1.5×／2.0×」）。
+    fun speedMenuLabel(speed: Float): String =
+        if (speed == speed.toInt().toFloat()) "${speed.toInt()}.0×" else "${speed}×"
     val speedButton = textView(
-        context, palette, speedLabel(), 15f, palette.text, bold = true
+        context, palette, speedLabel(state.speeds[state.speedIndex]), 15f, palette.text, bold = true
     ).apply {
         gravity = Gravity.CENTER
         layoutParams = LinearLayout.LayoutParams(
@@ -189,9 +223,22 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
         )
         isClickable = true
         contentDescription = "再生速度"
-        setOnClickListener {
-            state.cycleSpeed()
-            text = speedLabel()
+        setOnClickListener { anchor ->
+            // タップで順に回すのではなく、選択肢のメニューから選ぶ
+            // （スリープタイマーと同じ流儀）。
+            showCheckablePopupMenu(
+                anchor, palette,
+                state.speeds.mapIndexed { index, speed ->
+                    MenuItem(
+                        label = speedMenuLabel(speed),
+                        checked = state.speedIndex == index,
+                        checkable = true
+                    ) {
+                        state.setSpeed(index)
+                        text = speedLabel(speed)
+                    }
+                }
+            )
         }
     }
     leftControls.addView(speedButton)
@@ -203,8 +250,8 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             currentTime.text = formatTime(state.positionSec)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).apply {
-                leftMargin = palette.dp(context, 6)
-                rightMargin = palette.dp(context, 16)
+                leftMargin = palette.dp(context, 12)
+                rightMargin = palette.dp(context, 24)
             }
         }
     )
@@ -241,118 +288,106 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
             currentTime.text = formatTime(state.positionSec)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).apply {
-                leftMargin = palette.dp(context, 16)
-                rightMargin = palette.dp(context, 6)
+                leftMargin = palette.dp(context, 24)
+                rightMargin = palette.dp(context, 12)
             }
         }
     )
 
+    // スリープタイマー：押すと選択メニューが開く。働いている間は
+    // アイコンが青くなり、下に残り時間（または「終了時」）を出す。
+    // 残り時間は下の ticker が表示部品だけを更新する
+    // （画面全体を作り直さない）。
+    val sleepTimerActive = state.sleepTimerOption != SleepTimerOption.OFF
+    val sleepTimerLabel = textView(
+        context, palette, state.sleepTimerLabel(), 10f, palette.blue, bold = true
+    ).apply {
+        gravity = Gravity.CENTER
+        maxLines = 1
+    }
     rightControls.addView(
         FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
-                palette.dp(context, 48), palette.dp(context, 48)
+                palette.dp(context, 48), palette.dp(context, 54)
             )
             isClickable = true
-            contentDescription = "スリープタイマー"
-            setOnClickListener {
-                controller.toast("スリープタイマーは今後の段階で用意します")
+            isFocusable = true
+            contentDescription = if (sleepTimerActive) {
+                "スリープタイマー（${state.sleepTimerOption.label}）"
+            } else {
+                "スリープタイマー"
+            }
+            setOnClickListener { anchor ->
+                showCheckablePopupMenu(
+                    anchor, palette,
+                    sleepTimerMenuOptions.map { option ->
+                        MenuItem(
+                            label = option.label,
+                            checked = state.sleepTimerOption == option,
+                            checkable = true
+                        ) {
+                            // 選択中の項目をもう一度選ぶと解除される
+                            state.setSleepTimer(
+                                sleepTimerToggled(state.sleepTimerOption, option)
+                            )
+                        }
+                    }
+                )
             }
             val icon = ImageView(context).apply {
                 setImageResource(R.drawable.ic_timer)
-                imageTintList = android.content.res.ColorStateList.valueOf(palette.text)
+                imageTintList = android.content.res.ColorStateList.valueOf(
+                    if (sleepTimerActive) palette.blue else palette.text
+                )
             }
+            // アイコンは他のアイコンと高さが揃うよう中央に固定し、
+            // 残り時間は下端に重ねる。オフでもオンでもアイコンの
+            // 位置は変わらない。
             val iconSize = palette.dp(context, 26)
-            addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+            addView(
+                icon,
+                FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
+            )
+            addView(
+                sleepTimerLabel,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                )
+            )
         }
     )
     controls.addView(rightControls)
     content.addView(controls)
 
-    // 下段の道具：キュー、保存、共有、詳細（ライブラリではキューのみ）
-    val tools = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = palette.dp(context, 26) }
-    }
-    // キューは待ち一覧シートを開く。他は今後の段階のためトーストのまま。
-    val queueTool = Triple(R.drawable.ic_queue, "キュー") {
-        state.queueSheetOpen = true
-        controller.refresh()
-    }
-    val toolItems: List<Triple<Int, String, () -> Unit>> =
-        if (state.source == Source.LIBRARY) {
-            listOf(queueTool)
-        } else {
-            listOf(
-                queueTool,
-                Triple(R.drawable.ic_download, "保存") {
-                    controller.toast("ダウンロードは今後の段階で用意します")
-                },
-                Triple(R.drawable.ic_share, "共有") {
-                    controller.toast("共有は今後の段階で用意します")
-                },
-                Triple(R.drawable.ic_info, "詳細") {
-                    controller.toast("詳細は今後の段階で用意します")
-                }
-            )
-        }
-    toolItems.forEach { (iconRes, label, action) ->
-        val tool = LinearLayout(context).apply {
+    // エピソードの説明（ライブラリ再生中は説明部分自体を出さない）
+    if (state.source != Source.LIBRARY) {
+        val descriptionBlock = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            isClickable = true
-            contentDescription = label
-            setPadding(0, palette.dp(context, 8), 0, palette.dp(context, 8))
-            setOnClickListener { action() }
-        }
-        val icon = ImageView(context).apply {
-            setImageResource(iconRes)
-            imageTintList = android.content.res.ColorStateList.valueOf(palette.muted)
             layoutParams = LinearLayout.LayoutParams(
-                palette.dp(context, 24), palette.dp(context, 24)
-            )
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = palette.dp(context, 26) }
         }
-        tool.addView(icon)
-        val labelView = textView(context, palette, label, 12f, palette.muted)
-        labelView.setPadding(0, palette.dp(context, 6), 0, 0)
-        tool.addView(labelView)
-        tools.addView(
-            tool,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        descriptionBlock.addView(
+            textView(
+                context, palette, "エピソードの説明",
+                16f, palette.text, bold = true
+            )
         )
+        val descriptionText =
+            state.currentEpisode?.description?.ifBlank { "説明はありません。" }
+                ?: "説明はありません。"
+        val description = descriptionTextView(
+            context, palette, descriptionText, 14f, palette.muted
+        ).apply {
+            setLineSpacing(0f, 1.45f)
+            setPadding(0, palette.dp(context, 10), 0, 0)
+        }
+        descriptionBlock.addView(description)
+        content.addView(descriptionBlock)
     }
-    content.addView(tools)
-
-    // エピソードの説明
-    val descriptionBlock = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = palette.dp(context, 26) }
-    }
-    descriptionBlock.addView(
-        textView(
-            context, palette,
-            if (state.source == Source.LIBRARY) "ファイルについて" else "エピソードの説明",
-            16f, palette.text, bold = true
-        )
-    )
-    val descriptionText = if (state.source == Source.LIBRARY) {
-        "ライブラリのファイルです。ポッドキャストの待ちがないときに、" +
-            "フォルダの上から順に再生します。"
-    } else {
-        state.currentEpisode?.description?.ifBlank { "説明はありません。" }
-            ?: "説明はありません。"
-    }
-    val description = textView(context, palette, descriptionText, 14f, palette.muted).apply {
-        setLineSpacing(0f, 1.45f)
-        setPadding(0, palette.dp(context, 10), 0, 0)
-    }
-    descriptionBlock.addView(description)
-    content.addView(descriptionBlock)
 
     // 再生位置に合わせてシークバーと時間を更新する（表示中だけ）
     val ticker = object : Runnable {
@@ -362,6 +397,11 @@ fun playerScreen(context: Context, palette: Palette, controller: Controller): Vi
                 seekBar.progress = state.positionSec
                 currentTime.text = formatTime(state.positionSec)
                 totalTime.text = formatTime(state.durationSec)
+            }
+            // スリープタイマーの残り時間は表示部品だけを更新する
+            val label = state.sleepTimerLabel()
+            if (sleepTimerLabel.text.toString() != label) {
+                sleepTimerLabel.text = label
             }
             seekBar.postDelayed(this, 500)
         }

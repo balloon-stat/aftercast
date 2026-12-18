@@ -44,12 +44,11 @@ object FeedParser {
             childText(channel, "managingEditor"),
             ownerName(channel),
         )
-        val description = stripHtml(
-            firstNonBlank(
-                childText(channel, "description"),
-                childText(channel, "summary"),
-                childText(channel, "subtitle"),
-            )
+        // 説明文はHTMLのまま保存し、表示側で段落・字下げ・リンクを再現する
+        val description = firstNonBlank(
+            childText(channel, "description"),
+            childText(channel, "summary"),
+            childText(channel, "subtitle"),
         )
         val artworkUrl = firstNonBlank(
             childAttr(channel, "image", "href"),   // itunes:image href
@@ -82,12 +81,10 @@ object FeedParser {
                     showId = feedUrl,
                     guid = guid,
                     title = epTitle,
-                    description = stripHtml(
-                        firstNonBlank(
-                            childText(item, "description"),
-                            childText(item, "summary"),
-                            childText(item, "subtitle"),
-                        )
+                    description = firstNonBlank(
+                        childText(item, "description"),
+                        childText(item, "summary"),
+                        childText(item, "subtitle"),
                     ),
                     audioUrl = audioUrl,
                     artworkUrl = firstNonBlank(childAttr(item, "image", "href"), artworkUrl),
@@ -190,25 +187,6 @@ object FeedParser {
 
     private fun firstNonBlank(vararg values: String): String =
         values.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-
-    /** HTMLタグと実体参照を取り除いて素のテキストにする。 */
-    fun stripHtml(raw: String): String {
-        if (raw.isBlank()) return ""
-        var text = raw
-            .replace(Regex("(?is)<br\\s*/?>"), "\n")
-            .replace(Regex("(?is)</p>"), "\n")
-            .replace(Regex("(?is)<[^>]+>"), "")
-        text = text
-            .replace("&nbsp;", " ")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&")
-        return text.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            .joinToString("\n").trim()
-    }
 
     /** itunes:duration（秒数、または mm:ss / hh:mm:ss）を秒にする。 */
     fun parseDuration(raw: String): Int {

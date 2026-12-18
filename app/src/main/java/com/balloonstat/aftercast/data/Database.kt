@@ -21,14 +21,17 @@ import com.balloonstat.aftercast.queue.newEpisodeState
  * 新しく見つかったエピソードの扱い（初回購読では待ちに入れず、
  * 購読中の更新は新着として待ちに入れる）は queue/QueuePolicy.kt の判定に従う。
  */
-/** フィード保存の結果（場面の区別と、新着として待ちに入れた件数）。 */
+/** フィード保存の結果（場面の区別と、新着として待ちに入れたエピソード）。 */
 data class SaveFeedResult(
     val mode: FeedSaveMode,
-    val newQueuedCount: Int,
-)
+    /** 新しく見つかって新着として待ちに入れたエピソード（公開日時の古い順）。 */
+    val newQueuedEpisodes: List<Episode>,
+) {
+    val newQueuedCount: Int get() = newQueuedEpisodes.size
+}
 
 class Database(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "aftercast.db", null, 3) {
+    SQLiteOpenHelper(context.applicationContext, "aftercast.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -66,7 +69,8 @@ class Database(context: Context) :
                 in_queue INTEGER NOT NULL DEFAULT 0,
                 downloaded INTEGER NOT NULL DEFAULT 0,
                 is_new INTEGER NOT NULL DEFAULT 0,
-                queue_seq INTEGER NOT NULL DEFAULT 0
+                queue_seq INTEGER NOT NULL DEFAULT 0,
+                download_size INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -115,6 +119,15 @@ class Database(context: Context) :
                 )
             }
         }
+        // 版3→4（第7段階）：ダウンロードしたファイルの大きさを追加する。
+        // 既存の購読・再生位置・状態・キュー・ダウンロード済み表示はそのまま残す。
+        // 旧版のダウンロード済み表示は実ファイルが無いため、起動時の
+        // 食い違い直し（AppState）で未ダウンロードに戻る。
+        if (oldVersion < 4) {
+            db.execSQL(
+                "ALTER TABLE episodes ADD COLUMN download_size INTEGER NOT NULL DEFAULT 0"
+            )
+        }
     }
 
     /** 次にキューへ入れるものへ割り当てる連番（既存の最大値+1）。 */
@@ -160,14 +173,22 @@ class Database(context: Context) :
      * 並びは「キュー」のときだけキューの順番（優先順位の高い順、同じ中では
      * キューに入れた順）で、他は新しい順。HomeFilter.sorted と一致させる。
      */
-    fun loadHomeEpisodes(filter: HomeFilter? = null, limit: Int = 50): List<Episode> {
-        val condition = when (filter) {
+    fun loadHomeEpisodes(
+        filter: HomeFilter? = null,
+        limit: Int = 50,
+        excludePlayed: Boolean = false
+    ): List<Episode> {
+        val filterCondition = when (filter) {
             null -> ""
-            // 新着：再生済みでも再生途中でもないもの（未再生のみ）
-            HomeFilter.NEW_EPISODES -> " AND e.play_state = 'UNPLAYED'"
+            // 新着：フィード更新で新しく見つかって、まだ既読でないもの
+            HomeFilter.NEW_EPISODES -> " AND e.is_new = 1"
             HomeFilter.DOWNLOADED -> " AND e.downloaded = 1"
             HomeFilter.QUEUED -> " AND e.in_queue = 1"
         }
+        // 「再生済みを除く」（絞り込みとは別のオン／オフ）。
+        // 上限は除いた結果に対して効くよう、WHEREで除いてからLIMITする。
+        val condition = filterCondition +
+            if (excludePlayed) " AND e.play_state != 'PLAYED'" else ""
         val order = if (filter == HomeFilter.QUEUED) {
             """
             CASE s.priority
@@ -244,6 +265,7 @@ class Database(context: Context) :
                         downloaded = cursor.getInt(12) != 0,
                         isNew = cursor.getInt(13) != 0,
                         queueSeq = cursor.getLong(14),
+                        downloadSize = cursor.getLong(15),
                     )
                 )
             }
@@ -264,7 +286,7 @@ class Database(context: Context) :
     fun saveFeed(feed: ParsedFeed, subscribe: Boolean): SaveFeedResult {
         val db = writableDatabase
         lateinit var mode: FeedSaveMode
-        var newQueuedCount: Int
+        lateinit var newQueuedEpisodes: List<Episode>
         db.beginTransaction()
         try {
             val show = feed.show
@@ -307,7 +329,8 @@ class Database(context: Context) :
                     "episodes",
                     arrayOf(
                         "position_sec", "play_state", "in_queue",
-                        "downloaded", "duration_sec", "is_new", "queue_seq"
+                        "downloaded", "duration_sec", "is_new", "queue_seq",
+                        "download_size"
                     ),
                     "id = ?", arrayOf(episode.id), null, null, null
                 ).use { cursor ->
@@ -316,7 +339,7 @@ class Database(context: Context) :
                             cursor.getInt(0), cursor.getString(1),
                             cursor.getInt(2), cursor.getInt(3),
                             cursor.getInt(4), cursor.getInt(5),
-                            cursor.getLong(6)
+                            cursor.getLong(6), cursor.getLong(7)
                         )
                     } else null
                 }
@@ -328,7 +351,7 @@ class Database(context: Context) :
             } else emptyList()
             var seq = nextQueueSeq(db)
             val seqById = newQueued.associate { it.id to seq++ }
-            newQueuedCount = newQueued.size
+            newQueuedEpisodes = newQueued
 
             for (episode in feed.episodes) {
                 val old = oldById[episode.id]
@@ -366,6 +389,7 @@ class Database(context: Context) :
                     )
                     // 既存分は連番をそのまま残し、新着で待ちに入る分は割り当てた連番
                     put("queue_seq", (old?.get(6) as? Long) ?: seqById[episode.id] ?: 0L)
+                    put("download_size", (old?.get(7) as? Long) ?: episode.downloadSize)
                 }
                 db.insertWithOnConflict(
                     "episodes", null, values, SQLiteDatabase.CONFLICT_REPLACE
@@ -375,7 +399,7 @@ class Database(context: Context) :
         } finally {
             db.endTransaction()
         }
-        return SaveFeedResult(mode, newQueuedCount)
+        return SaveFeedResult(mode, newQueuedEpisodes)
     }
 
     fun setSubscribed(showId: String, subscribed: Boolean) {
@@ -473,52 +497,31 @@ class Database(context: Context) :
     }
 
     /**
-     * 「すべて再生済みにする」の対象条件。
-     * 購読中番組のエピソードで、再生済みでなく、キューに入っておらず、
-     * 現在のエピソード（currentEpisodeId、無ければ空文字）でもないもの。
+     * 「すべて既読にする」：購読中番組の新着をすべて既読にする
+     * （キューに入っているものも含む。再生中のものは再生開始時点で
+     * 既読のはず）。再生状態、停止位置、キュー、ダウンロード済み
+     * ファイルは変えない。既読にした件数を返す。
      */
-    private val markAllPlayedCondition = """
-        id IN (
-            SELECT e.id FROM episodes e
-            JOIN shows s ON s.id = e.show_id
-            WHERE s.subscribed = 1
-              AND e.play_state != 'PLAYED'
-              AND e.in_queue = 0
-              AND e.id != ?
-        )
-    """.trimIndent()
-
-    /** 「すべて再生済みにする」の対象件数（確認ダイアログ用）。 */
-    fun countMarkAllPlayedTargets(currentEpisodeId: String?): Int =
-        readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM episodes WHERE $markAllPlayedCondition",
-            arrayOf(currentEpisodeId ?: "")
-        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
-
-    /**
-     * キューに入っているものを除くすべてを再生済みにする。
-     * 対象は位置と新着フラグが消える。キューに入っているものと
-     * 現在のエピソードは変わらない。件数が多くても重くならないよう
-     * SQLでまとめて更新し、対象件数を返す。
-     */
-    fun markAllPlayedExceptQueued(currentEpisodeId: String?): Int {
+    fun markAllRead(): Int {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val count = db.rawQuery(
-                "SELECT COUNT(*) FROM episodes WHERE $markAllPlayedCondition",
-                arrayOf(currentEpisodeId ?: "")
+                """
+                SELECT COUNT(*) FROM episodes e
+                JOIN shows s ON s.id = e.show_id
+                WHERE s.subscribed = 1 AND e.is_new = 1
+                """.trimIndent(),
+                null
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
             if (count > 0) {
                 db.execSQL(
                     """
                     UPDATE episodes
-                    SET position_sec = 0,
-                        play_state = 'PLAYED',
-                        is_new = 0
-                    WHERE $markAllPlayedCondition
-                    """.trimIndent(),
-                    arrayOf(currentEpisodeId ?: "")
+                    SET is_new = 0
+                    WHERE is_new = 1
+                      AND show_id IN (SELECT id FROM shows WHERE subscribed = 1)
+                    """.trimIndent()
                 )
             }
             db.setTransactionSuccessful()
@@ -542,12 +545,100 @@ class Database(context: Context) :
         )
     }
 
-    fun setDownloaded(episodeId: String, downloaded: Boolean) {
+    /** ダウンロード済みかどうかと、ファイルの大きさを保存する。 */
+    fun setDownloaded(episodeId: String, downloaded: Boolean, sizeBytes: Long = 0L) {
         writableDatabase.update(
             "episodes",
-            ContentValues().apply { put("downloaded", if (downloaded) 1 else 0) },
+            ContentValues().apply {
+                put("downloaded", if (downloaded) 1 else 0)
+                put("download_size", if (downloaded) sizeBytes else 0L)
+            },
             "id = ?", arrayOf(episodeId)
         )
+    }
+
+    /**
+     * 複数のエピソードのダウンロード済みフラグと容量をまとめて消す
+     * （起動時の食い違い直しなど。1回の取引で行う）。
+     */
+    fun clearDownloaded(episodeIds: Collection<String>) {
+        if (episodeIds.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("downloaded", 0)
+                put("download_size", 0L)
+            }
+            episodeIds.forEach { episodeId ->
+                db.update("episodes", values, "id = ?", arrayOf(episodeId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * 複数のエピソードをダウンロード済みにして容量を記録する
+     * （起動時の食い違い直し用。1回の取引で行う）。
+     */
+    fun markDownloaded(sizesByEpisodeId: Map<String, Long>) {
+        if (sizesByEpisodeId.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            sizesByEpisodeId.forEach { (episodeId, sizeBytes) ->
+                db.update(
+                    "episodes",
+                    ContentValues().apply {
+                        put("downloaded", 1)
+                        put("download_size", sizeBytes)
+                    },
+                    "id = ?", arrayOf(episodeId)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * ダウンロード済みの件数と合計容量（購読中番組の分）。
+     * ホームの「ダウンロード」絞り込みで、タイトルとカード一覧の間に表示する。
+     */
+    fun loadDownloadedSummary(): Pair<Int, Long> =
+        readableDatabase.rawQuery(
+            """
+            SELECT COUNT(*), COALESCE(SUM(e.download_size), 0)
+            FROM episodes e
+            JOIN shows s ON s.id = e.show_id
+            WHERE s.subscribed = 1 AND e.downloaded = 1
+            """.trimIndent(),
+            null
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) to cursor.getLong(1)
+            else 0 to 0L
+        }
+
+    /**
+     * 全エピソードの状態（id → ダウンロード済みかどうかと再生済みかどうか）。
+     * 起動時に実ファイルと比べて食い違いを直すために使う。
+     */
+    fun loadEpisodeDownloadStates(): Map<String, Pair<Boolean, Boolean>> {
+        val states = mutableMapOf<String, Pair<Boolean, Boolean>>()
+        readableDatabase.query(
+            "episodes", arrayOf("id", "downloaded", "play_state"),
+            null, null, null, null, null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                states[cursor.getString(0)] =
+                    (cursor.getInt(1) != 0) to
+                        (cursor.getString(2) == PlayState.PLAYED.name)
+            }
+        }
+        return states
     }
 
     /**

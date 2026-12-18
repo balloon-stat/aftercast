@@ -7,6 +7,7 @@ import android.media.PlaybackParams
 import android.net.Uri
 import com.balloonstat.aftercast.model.Episode
 import com.balloonstat.aftercast.model.LibraryFile
+import java.io.File
 
 /**
  * 音声の再生（MediaPlayer）。
@@ -48,8 +49,17 @@ class PlayerController {
     // 音量の倍率（短い割り込みで下げるダッキング用。1.0が通常）
     private var volumeFactor: Float = 1.0f
 
+    // スリープタイマーのフェードアウト用の音量倍率（1.0が通常）。
+    // ダッキングとは別に持ち、実際の音量は両方の積にする
+    // （片方を戻しても、もう片方の下げが消えないように）。
+    private var fadeFactor: Float = 1.0f
+
     // ライブラリのファイルを読み直すとき（準備に失敗した後の再開など）に使う
     private var libraryContext: Context? = null
+
+    // 現在のエピソードのダウンロード済みファイルのパス（無ければ null で
+    // ストリーミング再生）。読み直すときも同じ判定を使う。
+    private var currentLocalPath: String? = null
 
     // 準備完了前に受けた開始位置（秒）と、長さの見込み（秒）
     private var pendingSeekSec: Int = 0
@@ -76,12 +86,23 @@ class PlayerController {
     fun isCurrentLibrary(file: LibraryFile): Boolean =
         currentLibraryFile?.uri == file.uri
 
-    /** エピソードを最初から、または保存された位置から再生する。 */
-    fun play(episode: Episode, startPositionSec: Int) {
+    /**
+     * エピソードを最初から、または保存された位置から再生する。
+     * ダウンロード済みファイル（localPath）が実際にあればそちらから再生し、
+     * 無ければ（削除された場合も含め）ストリーミング再生する。
+     * ダウンロード中のエピソードは localPath が無いのでストリーミングになる。
+     */
+    fun play(episode: Episode, startPositionSec: Int, localPath: String? = null) {
         currentEpisode = episode
         currentLibraryFile = null
+        currentLocalPath = localPath
         start(startPositionSec, episode.durationSec) { mediaPlayer ->
-            mediaPlayer.setDataSource(episode.audioUrl)
+            val file = localPath?.let { File(it) }
+            if (file != null && file.isFile && file.length() > 0L) {
+                mediaPlayer.setDataSource(file.absolutePath)
+            } else {
+                mediaPlayer.setDataSource(episode.audioUrl)
+            }
         }
     }
 
@@ -95,6 +116,7 @@ class PlayerController {
         libraryContext = context.applicationContext
         currentEpisode = null
         currentLibraryFile = file
+        currentLocalPath = null
         start(startPositionSec, durationHintSec) { mediaPlayer ->
             mediaPlayer.setDataSource(context, Uri.parse(file.uri))
         }
@@ -224,14 +246,10 @@ class PlayerController {
         val file = currentLibraryFile
         val context = libraryContext
         when {
-            episode != null -> play(episode, pendingSeekSec)
+            episode != null -> play(episode, pendingSeekSec, currentLocalPath)
             file != null && context != null ->
                 playLibrary(context, file, pendingSeekSec, durationHintSec)
         }
-    }
-
-    fun toggle() {
-        if (isPlaying) pause() else resume()
     }
 
     fun seekTo(positionSec: Int) {
@@ -263,9 +281,20 @@ class PlayerController {
         player?.let { applyVolume(it) }
     }
 
+    /**
+     * スリープタイマーのフェードアウト用の音量倍率を変える。
+     * タイマーが終わったら1.0に戻すこと（次に再生したとき
+     * 小さいままにならないように）。
+     */
+    fun setFadeVolume(factor: Float) {
+        fadeFactor = factor.coerceIn(0f, 1f)
+        player?.let { applyVolume(it) }
+    }
+
     private fun applyVolume(mediaPlayer: MediaPlayer) {
         try {
-            mediaPlayer.setVolume(volumeFactor, volumeFactor)
+            val volume = volumeFactor * fadeFactor
+            mediaPlayer.setVolume(volume, volume)
         } catch (e: Exception) {
             // 状態が変わっていたら何もしない
         }

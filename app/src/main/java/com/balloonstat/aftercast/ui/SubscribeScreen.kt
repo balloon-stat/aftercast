@@ -9,6 +9,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.balloonstat.aftercast.R
+import com.balloonstat.aftercast.data.descriptionPlainText
 import com.balloonstat.aftercast.model.ParsedFeed
 import com.balloonstat.aftercast.model.Priority
 import com.balloonstat.aftercast.model.Show
@@ -280,9 +281,6 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
 
-    val candidateNote = textView(
-        context, palette, "RSSのURLを入力してください", 12f, palette.muted
-    )
     val candidateList = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
     }
@@ -301,27 +299,31 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
         if (fetching) return
         val query = input.text.toString().trim()
         if (query.isEmpty()) {
-            candidateNote.text = "RSSのURLを入力してください"
-            showMessage("RSSのURLを入力して「候補を表示」を押してください。")
+            showMessage("RSSのURLを入力してください。")
             return
         }
         fetching = true
-        candidateNote.text = "フィードを取得しています"
         showMessage("フィードを取得しています…")
         state.fetchCandidate(query) { feed, error ->
             fetching = false
             if (feed == null) {
-                candidateNote.text = "取得できませんでした"
                 showMessage(error ?: "フィードを取得できませんでした。URLを確認してください。")
             } else {
-                candidateNote.text = "エピソード${feed.episodes.size}件"
                 candidateList.removeAllViews()
+                val count = textView(
+                    context, palette, "エピソード${feed.episodes.size}件",
+                    12f, palette.muted
+                ).apply {
+                    gravity = Gravity.END
+                    setPadding(0, palette.dp(context, 14), 0, 0)
+                }
+                candidateList.addView(count)
                 candidateList.addView(candidateRow(context, palette, controller, feed))
             }
         }
     }
 
-    val showButton = textView(context, palette, "候補を表示", 14f, palette.onBlue, bold = true).apply {
+    val showButton = textView(context, palette, "表示", 14f, palette.onBlue, bold = true).apply {
         background = rounded(palette.blue, 20, context, palette)
         setPadding(
             palette.dp(context, 14), palette.dp(context, 9),
@@ -333,29 +335,8 @@ fun addShowSheet(context: Context, palette: Palette, controller: Controller): Vi
     inputRow.addView(showButton)
     sheet.addView(inputRow)
 
-    val candidateHeading = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, palette.dp(context, 18), 0, palette.dp(context, 4))
-    }
-    candidateHeading.addView(
-        textView(context, palette, "候補", 16f, palette.text, bold = true),
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    )
-    candidateHeading.addView(candidateNote)
-    sheet.addView(candidateHeading)
+    // 説明文は置かず、エラー時と取得中・候補表示のときだけ中身を出す
     sheet.addView(candidateList)
-    showMessage("RSSのURLを入力して「候補を表示」を押してください。")
-
-    val note = textView(
-        context, palette,
-        "Museから送られた購読リンクや共有を開いた場合も、ここで確認して登録します。",
-        12f, palette.muted
-    ).apply {
-        setLineSpacing(0f, 1.35f)
-        setPadding(0, palette.dp(context, 16), 0, 0)
-    }
-    sheet.addView(note)
 
     overlay.addView(
         sheet,
@@ -398,7 +379,7 @@ private fun candidateRow(
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
     )
-    val subText = listOf(show.publisher, show.description)
+    val subText = listOf(show.publisher, descriptionPlainText(show.description))
         .filter { it.isNotBlank() }.joinToString(" ・ ")
     if (subText.isNotBlank()) {
         val sub = textView(context, palette, subText, 13f, palette.muted).apply {

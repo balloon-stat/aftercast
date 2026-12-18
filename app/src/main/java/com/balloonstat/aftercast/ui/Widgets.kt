@@ -74,12 +74,17 @@ fun smallIconButton(
  * 検索欄・キャストアイコン・中央のアプリ名・アカウントアイコンは置かない。
  * onBack があるときはタイトルの左に戻るボタンを置く
  * （ホームの絞り込み中に、解除してホームへ戻るため）。
+ * onTitleClick があるときはタイトルの右に小さい下向きの山形を付け、
+ * タイトルをタップできるようにする（ホームの絞り込み選択）。
+ * 山形は文字ではなく、タイトルの太字に合わせた線のアイコン
+ * （ic_chevron_down）を文字の高さの中心に揃え、少し薄い灰色で出す。
  */
 fun tabHeader(
     context: Context,
     palette: Palette,
     title: String,
     onBack: (() -> Unit)? = null,
+    onTitleClick: ((View) -> Unit)? = null,
     onMenu: (View) -> Unit
 ): LinearLayout {
     val header = LinearLayout(context).apply {
@@ -105,11 +110,56 @@ fun tabHeader(
             ) { onBack() }
         )
     }
-    val titleView = textView(context, palette, title, 22f, palette.text, bold = true)
-    header.addView(
-        titleView,
-        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    )
+    if (onTitleClick != null) {
+        // タイトル＋下向きの山形をまとめてタップ範囲にする（周りに余白を取る）
+        val titleArea = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            contentDescription = "表示を選ぶ（現在：$title）"
+            setPadding(
+                palette.dp(context, if (onBack != null) 4 else 0),
+                palette.dp(context, 12),
+                palette.dp(context, 16),
+                palette.dp(context, 12)
+            )
+            setOnClickListener { onTitleClick(this) }
+        }
+        titleArea.addView(
+            textView(context, palette, title, 22f, palette.text, bold = true)
+        )
+        val chevron = ImageView(context).apply {
+            setImageResource(com.balloonstat.aftercast.R.drawable.ic_chevron_down)
+            imageTintList = ColorStateList.valueOf(palette.muted)
+            layoutParams = LinearLayout.LayoutParams(
+                palette.dp(context, 16), palette.dp(context, 16)
+            ).apply {
+                leftMargin = palette.dp(context, 4)
+                // 文字の高さの中心よりわずかに下げ、山形の見た目の中心を揃える
+                topMargin = palette.dp(context, 1)
+            }
+        }
+        titleArea.addView(chevron)
+        header.addView(
+            titleArea,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        // 右のメニューアイコンを右端へ寄せるための余白
+        header.addView(
+            View(context),
+            LinearLayout.LayoutParams(0, 1, 1f)
+        )
+    } else {
+        val titleView = textView(context, palette, title, 22f, palette.text, bold = true)
+        header.addView(
+            titleView,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+    }
     header.addView(
         iconButton(
             context, palette,
@@ -147,11 +197,15 @@ fun showPopupMenu(
     showCheckablePopupMenu(anchor, palette, items.map { (label, action) -> MenuItem(label, action = action) })
 }
 
-/** チェックや区切り線のあるメニュー（ホームの絞り込みなど）。 */
+/**
+ * チェックや区切り線のあるメニュー（ホームの絞り込みなど）。
+ * popupGravity はアンカーに対する寄せ方（右上メニューは END、タイトルは START）。
+ */
 fun showCheckablePopupMenu(
     anchor: View,
     palette: Palette,
-    items: List<MenuItem>
+    items: List<MenuItem>,
+    popupGravity: Int = Gravity.END
 ) {
     val context = anchor.context
     val content = LinearLayout(context).apply {
@@ -214,7 +268,25 @@ fun showCheckablePopupMenu(
         row.addView(textView(context, palette, menuItem.label, 16f, palette.text))
         content.addView(row)
     }
-    popup.showAsDropDown(anchor, 0, 0, Gravity.END)
+    // アンカーの下に収まらない場合は、アンカーの上に出す
+    // （再生画面の操作列のように画面の下寄りにあるボタンから開く
+    // メニューが下部で見切れないようにするため）。
+    content.measure(
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+    )
+    val anchorLocation = IntArray(2)
+    anchor.getLocationOnScreen(anchorLocation)
+    val screenHeight = context.resources.displayMetrics.heightPixels
+    val spaceBelow = screenHeight - (anchorLocation[1] + anchor.height)
+    val yOffset = if (content.measuredHeight > spaceBelow &&
+        anchorLocation[1] > content.measuredHeight
+    ) {
+        -(anchor.height + content.measuredHeight)
+    } else {
+        0
+    }
+    popup.showAsDropDown(anchor, 0, yOffset, popupGravity)
 }
 
 /** 進み具合の細いバー（ミニプレイヤー下端）。 */
