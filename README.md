@@ -76,3 +76,7 @@ APKは固定名 `aftercast.apk` で渡し、ダウンロードフォルダに置
 - `app/src/main/java/com/balloonstat/aftercast/ui/`：各画面と共通部品
 - `app/src/main/res/`：アイコン、テーマ、文字列
 - `design/`：画面デザインと仕様の記録
+
+## ライセンス
+
+[MITライセンス](LICENSE)です。
