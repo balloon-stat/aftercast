@@ -121,7 +121,7 @@ class PlaybackService : Service() {
         when (intent?.action) {
             ACTION_UPDATE -> update()
             ACTION_AUTO_PLAY -> {
-                if (state.playForAutoPlay()) {
+                if (state.playForAutoPlay(restartLibraryFromStart = true)) {
                     update()
                 } else {
                     // 再生するものが無ければ通知を出さずに終わる
@@ -222,7 +222,7 @@ class PlaybackService : Service() {
         }
         if (DeviceConnectionWatcher.hasBluetoothAudioOutput(this)) {
             autoPlayWaitScheduled = false
-            if (state.playForAutoPlay()) {
+            if (state.playForAutoPlay(restartLibraryFromStart = true)) {
                 update()
             } else if (!wasActive) {
                 shutdown()
@@ -585,7 +585,10 @@ class PlaybackService : Service() {
                 context.startForegroundService(intent)
             } catch (e: Exception) {
                 // 起動が制限された場合は直接再生を試みる
-                if (AppState.get(context).playForAutoPlay()) ensureRunning(context)
+                if (AppState.get(context).playForAutoPlay(
+                        restartLibraryFromStart = true
+                    )
+                ) ensureRunning(context)
             }
         }
 

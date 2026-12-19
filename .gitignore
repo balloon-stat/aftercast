@@ -1,9 +1,3 @@
-# 生成物
-design/preview*.html
-
-# 参考画像
-design/reference-*.webp
-
 # Androidビルド生成物
 *.apk
 *.apk.idsig

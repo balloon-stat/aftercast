@@ -8,13 +8,13 @@ package com.balloonstat.aftercast.playback
 
 /** Bluetooth接続時の自動再生で再生するもの。 */
 enum class AutoPlayTarget {
-    /** ミニプレイヤーに出ている現在のもの（エピソードまたはライブラリのファイル）をその位置から。 */
+    /** ミニプレイヤーに出ている現在のもの（エピソードまたはライブラリのファイル）。 */
     CURRENT,
 
     /** 待ちの先頭のエピソード。 */
     QUEUE_HEAD,
 
-    /** ライブラリの停止位置。 */
+    /** ライブラリの現在のファイル。 */
     LIBRARY,
 
     /** 再生するものが無い。 */
@@ -23,7 +23,7 @@ enum class AutoPlayTarget {
 
 /**
  * 自動再生の対象。現在のものがあればそれを最優先し、
- * 無ければ待ちの先頭、それも無ければライブラリの停止位置。
+ * 無ければ待ちの先頭、それも無ければライブラリの現在のファイル。
  */
 fun autoPlayTarget(
     hasCurrent: Boolean,

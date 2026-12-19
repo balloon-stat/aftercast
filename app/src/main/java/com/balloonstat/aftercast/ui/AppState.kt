@@ -78,7 +78,7 @@ enum class Source {
  * （キューに入っている間）と、現在のエピソードである間だけ保持し、
  * キューに入っていないものから離れたら再生前の状態に戻す。
  * ライブラリ（選んだフォルダ直下のMP3・m4a）は一番下の優先順位で、
- * ポッドキャストの待ちがなくなったら停止位置から再生し、上から順にループする。
+ * ポッドキャストの待ちがなくなったら現在のファイルを最初から再生し、上から順にループする。
  * ライブラリ再生中に新着が来ても今のファイルは最後まで再生し、
  * 一時停止中に来た場合は再開時に新着を先に再生する。
  * バックグラウンド再生・通知・メディアセッションは playback/PlaybackService が担い、
@@ -1154,7 +1154,8 @@ class AppState(context: Context) :
 
     /**
      * エピソードが終わったあとに再生するものへ進む。
-     * 待ちがあればその先頭、無ければライブラリの停止位置から再生する。
+     * 待ちがあればその先頭、無ければライブラリの現在のファイルを
+     * 記録されている位置ではなく最初から再生する。
      * どちらも無ければ止まる（終わったエピソードはミニプレイヤーに残る）。
      */
     private fun advanceToNext() {
@@ -1169,11 +1170,7 @@ class AppState(context: Context) :
             NextPlayback.LIBRARY -> {
                 val file = libraryCurrentFile ?: libraryFiles.firstOrNull()
                 if (file != null) {
-                    startLibrary(
-                        file,
-                        if (file.uri == libraryCurrentFile?.uri) libraryPositionSec else 0,
-                        leaveEpisode = false
-                    )
+                    startLibrary(file, 0, leaveEpisode = false)
                 } else {
                     stopAndStay()
                 }
@@ -1220,7 +1217,7 @@ class AppState(context: Context) :
     /**
      * 一時停止中のライブラリを再開する。
      * 一時停止中に新着が来ていた場合は、待ちの先頭を先に再生し、
-     * 終わったらライブラリの停止位置に戻る（advanceToNext）。
+     * 終わったらライブラリの現在のファイルを最初から再生する（advanceToNext）。
      */
     private fun resumeLibrary() {
         val file = libraryCurrentFile ?: libraryFiles.firstOrNull() ?: return
@@ -1438,14 +1435,33 @@ class AppState(context: Context) :
 
     /**
      * Bluetooth接続時の自動再生や、メディアセッションの再生操作で再生を始める。
-     * ミニプレイヤーに出ている現在のものをその位置から再生し、
-     * 無ければ待ちの先頭、それも無ければライブラリの停止位置から再生する。
+     * ミニプレイヤーに出ている現在のエピソードをその位置から再生し、
+     * 無ければ待ちの先頭、それも無ければライブラリを再生する。
+     * ライブラリは、Bluetooth接続時の自動再生（restartLibraryFromStart）
+     * では記録されている位置ではなく最初から、それ以外の再開操作では
+     * 記録されている位置から再生する。ただし、ライブラリを一時停止中に
+     * 新着が来ていた場合は、Bluetooth接続時も待ちの先頭を先に再生する。
      * どれも無ければ何もしない。再生を始めた（または既に再生中）場合は true。
      */
-    fun playForAutoPlay(): Boolean {
+    fun playForAutoPlay(restartLibraryFromStart: Boolean = false): Boolean {
         if (player.isPlaying) return true
         refreshLibraryFiles()
         val next = waitingQueue().firstOrNull()?.episode
+        if (restartLibraryFromStart && source == Source.LIBRARY) {
+            val file = libraryCurrentFile
+            if (file != null) {
+                if (nextOnLibraryResume(
+                        libraryYieldToQueue,
+                        if (next != null) 1 else 0
+                    ) == NextPlayback.EPISODE
+                ) {
+                    startEpisode(next!!, savePrevious = false)
+                } else {
+                    startLibrary(file, 0, leaveEpisode = false)
+                }
+                return true
+            }
+        }
         return when (autoPlayTarget(
             hasCurrent = hasCurrent,
             waitingCount = if (next != null) 1 else 0,
@@ -1466,7 +1482,13 @@ class AppState(context: Context) :
                 } else {
                     startLibrary(
                         file,
-                        if (file.uri == libraryCurrentFile?.uri) libraryPositionSec else 0,
+                        if (restartLibraryFromStart) {
+                            0
+                        } else if (file.uri == libraryCurrentFile?.uri) {
+                            libraryPositionSec
+                        } else {
+                            0
+                        },
                         leaveEpisode = currentEpisode != null
                     )
                     true
@@ -1565,7 +1587,7 @@ class AppState(context: Context) :
     override fun onPlayerCompleted(episode: Episode) {
         // 最後まで再生したら再生済み。位置は消えてキューからも外れる。
         // 続けて待ちの先頭を自動で再生し、待ちが無ければ
-        // ライブラリの停止位置から再生する（手動再生の後も同じ）。
+        // ライブラリの現在のファイルを最初から再生する（手動再生の後も同じ）。
         // ダウンロードしながら聞いていた場合は中止し、ファイルも消す
         downloader.cancel(episode.id)
         database.markPlayed(episode.id, player.durationSec)
@@ -1592,7 +1614,7 @@ class AppState(context: Context) :
     override fun onLibraryCompleted(file: LibraryFile) {
         // ファイルの増減を反映してから、現在位置を次のファイル（ループ）の
         // 最初へ移す。待ちがあればそちらを先に再生し、終わったら
-        // ライブラリのその位置から再び再生する（advanceToNext）。
+        // ライブラリの現在のファイルを最初から再び再生する（advanceToNext）。
         refreshLibraryFiles()
         val nextFile = nextLibraryFile(libraryFiles, file.uri)
         if (nextFile != null) {

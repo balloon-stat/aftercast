@@ -79,7 +79,7 @@ enum class NextPlayback {
     /** 待ちの先頭のエピソード。 */
     EPISODE,
 
-    /** ライブラリのファイル（停止位置から、または次のファイル）。 */
+    /** ライブラリのファイル（現在のファイルの最初から、または次のファイル）。 */
     LIBRARY,
 
     /** 再生するものが無いので止まる。 */
@@ -88,7 +88,7 @@ enum class NextPlayback {
 
 /**
  * エピソードが終わった（または再生済みにした）あとに再生するもの。
- * 待ちがあればその先頭、無ければライブラリの停止位置から。
+ * 待ちがあればその先頭、無ければライブラリの現在のファイルを最初から。
  */
 fun nextAfterEpisode(waitingCount: Int, libraryFileCount: Int): NextPlayback = when {
     waitingCount > 0 -> NextPlayback.EPISODE
@@ -110,7 +110,8 @@ fun nextAfterLibraryFile(waitingCount: Int, libraryFileCount: Int): NextPlayback
 /**
  * 一時停止中のライブラリを再開するときに再生するもの。
  * 一時停止中に新着が来ていた場合（yieldToQueue）は待ちの先頭を先に再生し、
- * 終わったらライブラリの停止位置に戻る（nextAfterEpisode がライブラリを選ぶ）。
+ * 終わったらライブラリの現在のファイルを最初から再生する
+ * （nextAfterEpisode がライブラリを選ぶ）。
  * 手動でライブラリを選んで一時停止していただけの場合は、そのまま再開する。
  */
 fun nextOnLibraryResume(yieldToQueue: Boolean, waitingCount: Int): NextPlayback =

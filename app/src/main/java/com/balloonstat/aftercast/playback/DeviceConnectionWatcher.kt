@@ -16,8 +16,9 @@ import com.balloonstat.aftercast.ui.AppState
  * アプリのプロセスが生きている間ずっと見張る（AftercastApplicationが登録する）。
  *
  * - Bluetooth音声機器（車、スピーカー、イヤホンすべて）が接続されたら自動再生する。
- *   止めていた場合も含めて常に始める。再生するのは現在のもの、その位置から
- *   （無ければ待ちの先頭、それも無ければライブラリ。AppState.playForAutoPlay）。
+ *   止めていた場合も含めて常に始める。現在のエピソードはその位置から、
+ *   ライブラリは最初から再生する（無ければ待ちの先頭。
+ *   AppState.playForAutoPlay）。
  * - Bluetoothや有線イヤホンが切断されたら一時停止して位置を記憶する。
  *   音声出力先が急に無くなったこと（ACTION_AUDIO_BECOMING_NOISY）でも止める。
  *

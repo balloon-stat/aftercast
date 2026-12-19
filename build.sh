@@ -18,9 +18,11 @@ KOTLINC="$TOOLS/kotlinc/bin/kotlinc"
 KOTLIN_STDLIB="$TOOLS/kotlinc/lib/kotlin-stdlib.jar"
 
 PACKAGE="com.balloonstat.aftercast"
-VERSION_CODE=41
-VERSION_NAME="0.9-step9k"
-OUTPUT="aftercast-step9.apk"
+VERSION_CODE=42
+VERSION_NAME="0.9-step9l"
+# 配布名は aftercast.apk に固定する（ダウンロードフォルダで上書きされ、
+# アプリの更新機能がこの名前のファイルを探すため）
+OUTPUT="aftercast.apk"
 
 WORK=build/manual
 rm -rf "$WORK"
@@ -71,9 +73,4 @@ fi
     --ks-pass pass:android --key-pass pass:android \
     --out "$OUTPUT" "$WORK/aligned.apk"
 
-# 配布名は aftercast.apk に固定する（ダウンロードフォルダで上書きされ、
-# アプリの更新機能がこの名前のファイルを探すため）
-cp "$OUTPUT" aftercast.apk
-
 echo "APK: $(pwd)/$OUTPUT"
-echo "APK: $(pwd)/aftercast.apk"
