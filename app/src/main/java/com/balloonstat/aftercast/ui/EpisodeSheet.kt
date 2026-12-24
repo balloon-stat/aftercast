@@ -137,7 +137,7 @@ fun episodeSheet(context: Context, palette: Palette, controller: Controller): Vi
         sheet.addView(meta)
     }
 
-    // 操作：再生／一時停止、キュー、ダウンロード
+    // 操作：再生／一時停止、キュー、ダウンロード、お気に入り
     val actions = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -163,11 +163,17 @@ fun episodeSheet(context: Context, palette: Palette, controller: Controller): Vi
     actions.addView(
         downloadButton(context, palette, controller, episode, leftMarginDp = 6)
     )
+    actions.addView(
+        favoriteButton(context, palette, controller, episode, leftMarginDp = 6)
+    )
     sheet.addView(actions)
 
     // 説明文の全文（長い場合はモーダル内をスクロール）
     if (descriptionPlainText(episode.description).isNotBlank()) {
-        val scroll = MaxHeightScrollView(context, palette.dp(context, 360)).apply {
+        val scroll = MaxHeightScrollView(
+            context,
+            (context.resources.displayMetrics.heightPixels * 0.7f).toInt()
+        ).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT

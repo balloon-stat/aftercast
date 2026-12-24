@@ -18,8 +18,8 @@ KOTLINC="$TOOLS/kotlinc/bin/kotlinc"
 KOTLIN_STDLIB="$TOOLS/kotlinc/lib/kotlin-stdlib.jar"
 
 PACKAGE="com.balloonstat.aftercast"
-VERSION_CODE=42
-VERSION_NAME="0.9-step9l"
+VERSION_CODE=60
+VERSION_NAME="1.1"
 # 配布名は aftercast.apk に固定する（ダウンロードフォルダで上書きされ、
 # アプリの更新機能がこの名前のファイルを探すため）
 OUTPUT="aftercast.apk"

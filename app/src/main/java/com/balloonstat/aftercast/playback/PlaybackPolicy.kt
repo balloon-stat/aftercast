@@ -213,17 +213,15 @@ enum class NotificationMode {
     /** フォアグラウンドサービスとして出し、スワイプで消せない。 */
     FOREGROUND,
 
-    /** 一時停止中に出し、スワイプで消せる（消したら再生を終了する）。 */
-    DISMISSIBLE,
-
     /** 出さない（再生するものが無い）。 */
     HIDDEN,
 }
 
-fun notificationMode(hasCurrent: Boolean, isPlaying: Boolean): NotificationMode = when {
+fun notificationMode(hasCurrent: Boolean): NotificationMode = when {
     !hasCurrent -> NotificationMode.HIDDEN
-    isPlaying -> NotificationMode.FOREGROUND
-    else -> NotificationMode.DISMISSIBLE
+    // 一時停止中もフォアグラウンドサービスのまま残し、Bluetooth接続時に
+    // 起動し直さなくて済むようにする（ナビの表示と操作を保つため）
+    else -> NotificationMode.FOREGROUND
 }
 
 /**

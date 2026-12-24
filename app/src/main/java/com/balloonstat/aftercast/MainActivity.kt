@@ -13,12 +13,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.Toast
 import com.balloonstat.aftercast.link.feedUrlFromLink
+import com.balloonstat.aftercast.link.isOpenLink
 import com.balloonstat.aftercast.link.firstFeedUrlInText
 import com.balloonstat.aftercast.model.Show
 import com.balloonstat.aftercast.update.AppUpdater
@@ -37,8 +39,11 @@ import com.balloonstat.aftercast.ui.libraryScreen
 import com.balloonstat.aftercast.ui.miniPlayer
 import com.balloonstat.aftercast.ui.playerScreen
 import com.balloonstat.aftercast.ui.showScreen
+import com.balloonstat.aftercast.ui.showPickerScreen
 import com.balloonstat.aftercast.ui.subscribeScreen
+import com.balloonstat.aftercast.ui.tabAfterSwipe
 import com.balloonstat.aftercast.ui.updateDownloadProgressViews
+import com.balloonstat.aftercast.playback.PlaybackService
 
 /**
  * aftercast 第6段階：Museからの購読登録。
@@ -91,6 +96,12 @@ class MainActivity : Activity(), Controller {
     private var pendingDetailScrollY: Int? = null
 
     private val handler = Handler(Looper.getMainLooper())
+
+    // 左右スワイプによるタブ移動の判定用（触り始めた位置）
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var swipeTracking = false
+    private var swipeDragging = false
 
     // ダウンロードフォルダの aftercast.apk からの更新（update/AppUpdater.kt）
     private val updater: AppUpdater by lazy { AppUpdater(this) }
@@ -196,6 +207,104 @@ class MainActivity : Activity(), Controller {
         handler.post(saveTicker)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 現在のエピソードやファイルがあれば、一時停止中でも再生サービスを
+        // 起こして通知とメディアセッションを出す（Bluetooth接続時に
+        // 起動し直さなくて済むようにするため）
+        if (::state.isInitialized && state.hasCurrent) {
+            PlaybackService.ensureRunning(this)
+        }
+    }
+
+    /**
+     * 左右スワイプによるタブ移動（ホーム・購読・ライブラリの3画面だけ）。
+     * 指の動きに合わせて画面が横にずれ、離した位置で切り替わるか戻るか決まる。
+     * 隣の画面は描かない。番組詳細・再生画面とモーダル表示中は無効。
+     * 画面端からのスワイプは戻る操作を優先するため対象にしない。
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val density = resources.displayMetrics.density
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val edgePx = 24f * density
+                swipeTracking = ::state.isInitialized &&
+                    state.screen == Screen.TAB &&
+                    state.detailEpisodeId == null &&
+                    !state.addSheetOpen &&
+                    event.x >= edgePx &&
+                    event.x <= resources.displayMetrics.widthPixels - edgePx
+                swipeDragging = false
+                swipeDownX = event.x
+                swipeDownY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (swipeTracking) {
+                    val dx = event.x - swipeDownX
+                    val dy = event.y - swipeDownY
+                    if (!swipeDragging &&
+                        kotlin.math.abs(dx) > 12f * density &&
+                        kotlin.math.abs(dx) > kotlin.math.abs(dy)
+                    ) {
+                        swipeDragging = true
+                    }
+                    if (swipeDragging) {
+                        val content = contentHolder.getChildAt(0)
+                        if (content != null) {
+                            // 端のタブで外側へ引っ張った場合は抵抗をかける
+                            val atEdge = (state.tab == Tab.HOME && dx > 0) ||
+                                (state.tab == Tab.LIBRARY && dx < 0)
+                            content.translationX = if (atEdge) dx * 0.35f else dx
+                        }
+                        // 横へ引っ張っている間は下の画面へ渡さない
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (swipeTracking) {
+                    val wasDragging = swipeDragging
+                    swipeTracking = false
+                    swipeDragging = false
+                    val dxDp = (event.x - swipeDownX) / density
+                    val dyDp = (event.y - swipeDownY) / density
+                    val next = tabAfterSwipe(state.tab, dxDp, dyDp)
+                    if (next != null) {
+                        val offset = contentHolder.getChildAt(0)?.translationX ?: 0f
+                        showTab(next)
+                        val content = contentHolder.getChildAt(0)
+                        if (content != null) {
+                            // ずれた位置から新しい画面を滑らせて収める
+                            val width = resources.displayMetrics.widthPixels.toFloat()
+                            content.translationX = if (dxDp < 0) {
+                                width + offset
+                            } else {
+                                -width + offset
+                            }
+                            content.animate().translationX(0f).setDuration(200).start()
+                        }
+                        return true
+                    }
+                    if (wasDragging) {
+                        // しきい値未満なら元の位置へ戻す
+                        contentHolder.getChildAt(0)?.animate()
+                            ?.translationX(0f)?.setDuration(200)?.start()
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (swipeDragging) {
+                    contentHolder.getChildAt(0)?.animate()
+                        ?.translationX(0f)?.setDuration(200)?.start()
+                }
+                swipeTracking = false
+                swipeDragging = false
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onPause() {
         super.onPause()
         state.saveCurrentPosition()
@@ -231,6 +340,11 @@ class MainActivity : Activity(), Controller {
         val feedUrl = when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.dataString ?: return
+                if (isOpenLink(link)) {
+                    // ホームを開くリンク。再生は止めない
+                    showTab(Tab.HOME)
+                    return
+                }
                 feedUrlFromLink(link) ?: run {
                     toast("購読リンクを読み取れませんでした")
                     return
@@ -328,6 +442,7 @@ class MainActivity : Activity(), Controller {
             Screen.TAB -> "tab:${state.tab}"
             Screen.SHOW -> "show:${show?.id}"
             Screen.PLAYER -> "player"
+            else -> "picker:${state.screen}"
         }
         // 同じ画面の再描画（ボタン操作、再生状態の変化、フィード更新後の更新等）では、
         // 更新前のスクロール位置を覚えておいて同じ位置に戻す。
@@ -347,6 +462,7 @@ class MainActivity : Activity(), Controller {
             }
             Screen.SHOW -> showScreen(this, palette, this, show!!)
             Screen.PLAYER -> playerScreen(this, palette, this)
+            else -> showPickerScreen(this, palette, this, state.screen)
         }
         contentHolder.removeAllViews()
         contentHolder.addView(
@@ -481,6 +597,10 @@ class MainActivity : Activity(), Controller {
     }
 
     override fun showTab(tab: Tab) {
+        // タブを移動してホームへ戻ったときは表示件数を30件に戻す
+        if (tab == Tab.HOME && state.tab != Tab.HOME) {
+            state.resetHomeVisibleCount()
+        }
         if (tab == Tab.LIBRARY) {
             // フォルダ内のファイルの増減を反映する（ポーリングはしない）
             state.refreshLibraryFiles()
@@ -499,6 +619,15 @@ class MainActivity : Activity(), Controller {
         state.detailEpisodeId = null
         // 番組詳細を開き直したら、エピソード表示は最初の20件に戻す
         state.resetShowVisibleCount()
+        refreshNow()
+    }
+
+    override fun openShowPicker(screen: Screen) {
+        // 戻るを押したら購読画面に戻る
+        returnTab = Tab.SUBSCRIBE
+        state.tab = Tab.SUBSCRIBE
+        state.screen = screen
+        state.detailEpisodeId = null
         refreshNow()
     }
 
@@ -728,7 +857,7 @@ class MainActivity : Activity(), Controller {
                 state.addSheetOpen = false
                 refreshNow()
             }
-            state.screen == Screen.PLAYER || state.screen == Screen.SHOW -> {
+            state.screen != Screen.TAB -> {
                 if (returnTab == Tab.LIBRARY) state.refreshLibraryFiles()
                 state.tab = returnTab
                 state.screen = Screen.TAB

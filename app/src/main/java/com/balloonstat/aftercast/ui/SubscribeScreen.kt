@@ -1,5 +1,6 @@
 package com.balloonstat.aftercast.ui
 
+import android.app.AlertDialog
 import android.content.Context
 import android.view.Gravity
 import android.view.View
@@ -28,6 +29,12 @@ fun subscribeScreen(context: Context, palette: Palette, controller: Controller):
         showPopupMenu(
             anchor, palette,
             listOf(
+                "アーカイブする" to {
+                    controller.openShowPicker(Screen.PICK_ARCHIVE)
+                },
+                "アーカイブ済みの番組" to {
+                    controller.openShowPicker(Screen.ARCHIVED_LIST)
+                },
                 "フィードの更新" to {
                     if (state.subscribedShows.isEmpty()) {
                         controller.toast("購読中の番組がありません")
@@ -55,40 +62,9 @@ fun subscribeScreen(context: Context, palette: Palette, controller: Controller):
 
     // 3列タイル（左上から詰める）。最後のセルは追加アイコン。
     // 「購読中　○件」の見出しは置かない。
-    val grid = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(0, palette.dp(context, 8), 0, 0)
-    }
-    val cells = mutableListOf<View>()
-    subscribed.forEach { show ->
-        cells.add(showTile(context, palette, controller, show))
-    }
-    cells.add(addTile(context, palette, controller))
-    cells.chunked(3).forEach { rowCells ->
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        rowCells.forEach { cell ->
-            row.addView(
-                cell,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    val margin = palette.dp(context, 6)
-                    setMargins(margin, margin, margin, margin)
-                }
-            )
-        }
-        // 行が3つに満たない分は空セルで埋めて幅をそろえる
-        repeat(3 - rowCells.size) {
-            row.addView(
-                View(context),
-                LinearLayout.LayoutParams(0, 1, 1f).apply {
-                    val margin = palette.dp(context, 6)
-                    setMargins(margin, margin, margin, margin)
-                }
-            )
-        }
-        grid.addView(row)
-    }
+    val grid = showGrid(context, palette, subscribed.map { show ->
+        showTile(context, palette, controller, show) { controller.openShow(show) }
+    } + addTile(context, palette, controller))
     content.addView(grid)
     scroll.addView(content)
     root.addView(
@@ -102,14 +78,15 @@ private fun showTile(
     context: Context,
     palette: Palette,
     controller: Controller,
-    show: Show
+    show: Show,
+    onClick: () -> Unit
 ): View {
     val tile = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         isClickable = true
         isFocusable = true
         contentDescription = show.title
-        setOnClickListener { controller.openShow(show) }
+        setOnClickListener { onClick() }
     }
 
     // アートワークは正方形。幅に合わせて高さを決めるため FrameLayout で包む
@@ -156,6 +133,132 @@ private fun showTile(
     }
     tile.addView(label)
     return tile
+}
+
+
+/** 番組を3列タイルで並べる（購読画面と同じ構成）。 */
+private fun showGrid(context: Context, palette: Palette, cells: List<View>): View {
+    val grid = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, palette.dp(context, 8), 0, 0)
+    }
+    cells.chunked(3).forEach { rowCells ->
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        rowCells.forEach { cell ->
+            row.addView(
+                cell,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    val margin = palette.dp(context, 6)
+                    setMargins(margin, margin, margin, margin)
+                }
+            )
+        }
+        repeat(3 - rowCells.size) {
+            row.addView(
+                View(context),
+                LinearLayout.LayoutParams(0, 1, 1f).apply {
+                    val margin = palette.dp(context, 6)
+                    setMargins(margin, margin, margin, margin)
+                }
+            )
+        }
+        grid.addView(row)
+    }
+    return grid
+}
+
+/**
+ * アーカイブする番組を選ぶ画面と、アーカイブ済み一覧。
+ * 購読画面と同じタイル構成。アーカイブする画面では1つ選ぶと
+ * 確認ダイアログを出し、アーカイブ済み一覧では番組詳細へ移る。
+ */
+fun showPickerScreen(
+    context: Context,
+    palette: Palette,
+    controller: Controller,
+    screen: Screen
+): View {
+    val state = controller.state
+    val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(palette.bg)
+    }
+    val title = when (screen) {
+        Screen.PICK_ARCHIVE -> "アーカイブする"
+        else -> "アーカイブ済みの番組"
+    }
+    root.addView(
+        tabHeader(context, palette, title, onBack = { controller.goBack() })
+    )
+    val shows = if (screen == Screen.ARCHIVED_LIST) {
+        state.archivedShows
+    } else {
+        state.subscribedShows
+    }
+    val scroll = ScrollView(context).apply { isFillViewport = true }
+    val content = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(
+            palette.dp(context, 20), palette.dp(context, 8),
+            palette.dp(context, 20), palette.dp(context, 20)
+        )
+    }
+    if (shows.isEmpty()) {
+        content.addView(
+            textView(
+                context, palette,
+                if (screen == Screen.ARCHIVED_LIST) {
+                    "アーカイブ済みの番組はありません"
+                } else {
+                    "購読中の番組がありません"
+                },
+                15f, palette.muted
+            ).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, palette.dp(context, 48), 0, 0)
+            }
+        )
+    } else {
+        content.addView(showGrid(context, palette, shows.map { show ->
+            showTile(context, palette, controller, show) {
+                if (screen == Screen.ARCHIVED_LIST) {
+                    controller.openShow(show)
+                } else {
+                    confirmArchive(context, controller, show)
+                }
+            }
+        }))
+    }
+    scroll.addView(content)
+    root.addView(
+        scroll,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+    )
+    return root
+}
+
+private fun confirmArchive(
+    context: Context,
+    controller: Controller,
+    show: Show
+) {
+    val state = controller.state
+    val dialogTitle = "アーカイブしますか"
+    val message = "「${show.title}」をアーカイブします。購読タブとホームから消え、" +
+        "フィードの更新と待ちの対象からも外れます。"
+    val positive = "アーカイブする"
+    AlertDialog.Builder(context)
+        .setTitle(dialogTitle)
+        .setMessage(message)
+        .setPositiveButton(positive) { _, _ ->
+            state.setArchived(show, true)
+            controller.toast("「${show.title}」をアーカイブしました")
+            controller.goBack()
+        }
+        .setNegativeButton("キャンセル", null)
+        .show()
 }
 
 private fun addTile(context: Context, palette: Palette, controller: Controller): View {

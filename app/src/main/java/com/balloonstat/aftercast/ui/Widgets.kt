@@ -85,7 +85,7 @@ fun tabHeader(
     title: String,
     onBack: (() -> Unit)? = null,
     onTitleClick: ((View) -> Unit)? = null,
-    onMenu: (View) -> Unit
+    onMenu: ((View) -> Unit)? = null
 ): LinearLayout {
     val header = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -160,15 +160,17 @@ fun tabHeader(
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
     }
-    header.addView(
-        iconButton(
-            context, palette,
-            com.balloonstat.aftercast.R.drawable.ic_menu,
-            palette.text,
-            "メニュー",
-            onMenu
+    if (onMenu != null) {
+        header.addView(
+            iconButton(
+                context, palette,
+                com.balloonstat.aftercast.R.drawable.ic_menu,
+                palette.text,
+                "メニュー",
+                onMenu
+            )
         )
-    )
+    }
     return header
 }
 

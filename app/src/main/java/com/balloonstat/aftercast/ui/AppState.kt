@@ -15,6 +15,7 @@ import com.balloonstat.aftercast.download.EpisodeDownloader
 import com.balloonstat.aftercast.download.downloadStateOf
 import com.balloonstat.aftercast.download.reconcileDownloads
 import com.balloonstat.aftercast.download.shouldAutoDownload
+import com.balloonstat.aftercast.feedcheck.FeedCheckScheduler
 import com.balloonstat.aftercast.home.HomeFilter
 import com.balloonstat.aftercast.home.homeFilterFromSaved
 import com.balloonstat.aftercast.library.LibraryFolder
@@ -47,6 +48,7 @@ import com.balloonstat.aftercast.queue.leaveAction
 import com.balloonstat.aftercast.queue.playStateForPosition
 import com.balloonstat.aftercast.queue.prePlayStateOf
 import com.balloonstat.aftercast.queue.saveAction
+import com.balloonstat.aftercast.queue.shouldYieldToQueueHeadOnBluetoothAutoPlay
 import com.balloonstat.aftercast.queue.waitingQueue
 import java.util.concurrent.Executors
 
@@ -60,6 +62,8 @@ enum class Screen {
     TAB,
     SHOW,
     PLAYER,
+    PICK_ARCHIVE,
+    ARCHIVED_LIST,
 }
 
 /** 今どちらを再生しているか（ポッドキャストのエピソードか、ライブラリのファイルか）。 */
@@ -155,6 +159,18 @@ class AppState(context: Context) :
         private set
 
     /**
+     * ホームで表示するエピソード件数。最初は30件で、
+     * 一覧末尾の「もっと見る」で30件ずつ増える。
+     * タブを移動して戻ったとき、絞り込みを変えたときは30件に戻る。
+     */
+    var homeVisibleCount: Int = HOME_INITIAL_COUNT
+        private set
+
+    /** ホーム用エピソードの総数（「もっと見る」の残り件数表示用）。 */
+    var homeTotalCount: Int = 0
+        private set
+
+    /**
      * ホームの絞り込み（nullは全件表示）。
      * メニューでオン／オフを切り替え、タブ移動・再起動後も保持する。
      */
@@ -171,6 +187,7 @@ class AppState(context: Context) :
 
     // エピソードのキュー／ダウンロード状態（DBと同期する）
     val queuedIds: MutableSet<String> = mutableSetOf()
+    val favoriteIds: MutableSet<String> = mutableSetOf()
     val downloadedIds: MutableSet<String> = mutableSetOf()
 
     // 再生状態
@@ -244,6 +261,17 @@ class AppState(context: Context) :
     var autoDownloadEnabled: Boolean = true
         private set
 
+    /**
+     * 決められた時間の自動フィード確認（ホームのメニューでオン／オフと時刻）。
+     * 1日に1回、数分程度のずれを許容して確認する。初期値はオフ、7:00。
+     */
+    var feedCheckEnabled: Boolean = false
+        private set
+    var feedCheckHour: Int = FeedCheckScheduler.DEFAULT_HOUR
+        private set
+    var feedCheckMinute: Int = FeedCheckScheduler.DEFAULT_MINUTE
+        private set
+
     init {
         player.listener = this
         downloader.listener = this
@@ -252,6 +280,10 @@ class AppState(context: Context) :
         reconcileDownloadedFiles()
         speedIndex = prefs.getInt(KEY_SPEED_INDEX, 0).coerceIn(0, speeds.size - 1)
         autoDownloadEnabled = prefs.getBoolean(KEY_AUTO_DOWNLOAD, true)
+        feedCheckEnabled = prefs.getBoolean(FeedCheckScheduler.KEY_ENABLED, false)
+        feedCheckHour = FeedCheckScheduler.hour(appContext)
+        feedCheckMinute = FeedCheckScheduler.minute(appContext)
+        FeedCheckScheduler.reschedule(appContext)
         excludePlayed = prefs.getBoolean(KEY_EXCLUDE_PLAYED, false)
         // 旧「再生済みを除く」の保存状態は「新着」として引き継ぎ、保存名も新しいものに直す
         homeFilter = homeFilterFromSaved(prefs.getString(KEY_HOME_FILTER, null))
@@ -329,9 +361,14 @@ class AppState(context: Context) :
 
     fun reload() {
         shows = database.loadShows()
-        homeEpisodes = database.loadHomeEpisodes(homeFilter, excludePlayed = excludePlayed)
+        homeEpisodes = database.loadHomeEpisodes(
+            homeFilter, homeVisibleCount, excludePlayed = excludePlayed
+        )
+        homeTotalCount = database.countHomeEpisodes(homeFilter, excludePlayed)
         queuedIds.clear()
         queuedIds.addAll(database.loadQueuedIds())
+        favoriteIds.clear()
+        favoriteIds.addAll(database.loadFavoriteIds())
         downloadedIds.clear()
         downloadedIds.addAll(database.loadDownloadedIds())
         // 表示中の番組と再生中エピソードも新しい内容に合わせる
@@ -341,9 +378,26 @@ class AppState(context: Context) :
         }
     }
 
-    val subscribedShows: List<Show> get() = shows.filter { it.subscribed }
+    /** 購読中（アーカイブ済みを除く）の番組。 */
+    val subscribedShows: List<Show> get() = shows.filter { it.subscribed && !it.archived }
+
+    /** アーカイブ済みの番組。 */
+    val archivedShows: List<Show> get() = shows.filter { it.subscribed && it.archived }
 
     fun showById(id: String): Show? = shows.firstOrNull { it.id == id }
+
+    /** ホームの表示件数を最初の30件に戻す。 */
+    fun resetHomeVisibleCount() {
+        if (homeVisibleCount == HOME_INITIAL_COUNT) return
+        homeVisibleCount = HOME_INITIAL_COUNT
+        reload()
+    }
+
+    /** ホームの「もっと見る」で表示件数を30件増やす。 */
+    fun showMoreHomeEpisodes() {
+        homeVisibleCount += HOME_PAGE_SIZE
+        reload()
+    }
 
     /** 番組詳細を開き直したときに、表示件数を最初の20件に戻す。 */
     fun resetShowVisibleCount() {
@@ -360,6 +414,7 @@ class AppState(context: Context) :
         val episodes = database.loadEpisodesOf(show.id, showVisibleCount)
         episodes.forEach { episode ->
             if (episode.inQueue) queuedIds.add(episode.id)
+            if (episode.favorite) favoriteIds.add(episode.id)
             if (episode.downloaded) downloadedIds.add(episode.id)
         }
         return episodes
@@ -387,6 +442,12 @@ class AppState(context: Context) :
 
     fun setSubscribed(show: Show, subscribed: Boolean) {
         database.setSubscribed(show.id, subscribed)
+        reload()
+    }
+
+    /** 番組をアーカイブする／アーカイブから戻す。 */
+    fun setArchived(show: Show, archived: Boolean) {
+        database.setArchived(show.id, archived)
         reload()
     }
 
@@ -442,11 +503,19 @@ class AppState(context: Context) :
      * 再生中のものを再生済みにした場合は、最後まで聞いたときと同じく
      * 待ちの先頭へ進む（待ちが無ければ止まる）。
      */
+    /** お気に入りの出し入れ。自動ダウンロードはしない。 */
+    fun toggleFavorite(episode: Episode) {
+        val now = !favoriteIds.contains(episode.id)
+        if (now) favoriteIds.add(episode.id) else favoriteIds.remove(episode.id)
+        database.setFavorite(episode.id, now)
+        reload()
+    }
+
     fun markPlayed(episode: Episode) {
         val isCurrent = player.isCurrent(episode) && source == Source.EPISODE
         // 再生済みになったらダウンロードしたファイルは消す。
-        // ダウンロード中・待ちのものは中止する。
-        downloader.cancel(episode.id)
+        // ダウンロード中・待ちのものは中止する（お気に入りは続ける）。
+        if (!favoriteIds.contains(episode.id)) downloader.cancel(episode.id)
         database.markPlayed(
             episode.id,
             if (isCurrent) player.durationSec else episode.durationSec
@@ -485,6 +554,7 @@ class AppState(context: Context) :
     fun setHomeFilter(selected: HomeFilter?) {
         if (homeFilter == selected) return
         homeFilter = selected
+        homeVisibleCount = HOME_INITIAL_COUNT
         saveHomeFilter()
         reload()
     }
@@ -493,6 +563,7 @@ class AppState(context: Context) :
     fun clearHomeFilter() {
         if (homeFilter == null) return
         homeFilter = null
+        homeVisibleCount = HOME_INITIAL_COUNT
         saveHomeFilter()
         reload()
     }
@@ -501,6 +572,7 @@ class AppState(context: Context) :
     fun setExcludePlayed(enabled: Boolean) {
         if (excludePlayed == enabled) return
         excludePlayed = enabled
+        homeVisibleCount = HOME_INITIAL_COUNT
         prefs.edit().putBoolean(KEY_EXCLUDE_PLAYED, enabled).apply()
         reload()
     }
@@ -517,6 +589,29 @@ class AppState(context: Context) :
      * （キューに入っているものも含む）。再生状態、停止位置、キュー、
      * ダウンロード済みファイルは変えない。既読にした件数を返す。
      */
+    /** 「聞かない分を再生済みにする」の対象件数。 */
+    fun unplayedNotQueuedCount(): Int =
+        database.loadUnplayedNotQueuedIds(currentEpisode?.id).size
+
+    /**
+     * 「聞かない分を再生済みにする」：購読中番組の、キューに入っていない
+     * 未再生のエピソードを再生済みにする
+     * （途中と現在のエピソードとお気に入りは含めない）。
+     * ダウンロード済みのファイルは削除し、ダウンロード中・待ちのものは中止する。
+     * 再生済みにした件数を返す。
+     */
+    fun markUnplayedNotQueuedAsPlayed(): Int {
+        val ids = database.loadUnplayedNotQueuedIds(currentEpisode?.id)
+        if (ids.isEmpty()) return 0
+        ids.forEach { id ->
+            if (!favoriteIds.contains(id)) downloader.cancel(id)
+            deleteDownloadedFile(id)
+        }
+        database.markPlayedBulk(ids)
+        reload()
+        return ids.size
+    }
+
     fun markAllRead(): Int {
         val done = database.markAllRead()
         if (done > 0) reload()
@@ -594,6 +689,38 @@ class AppState(context: Context) :
         syncDownloadService()
     }
 
+    /** 自動フィード確認のオン／オフを切り替える（ホームのメニューから）。 */
+    fun setFeedCheckEnabled(enabled: Boolean) {
+        if (feedCheckEnabled == enabled) return
+        feedCheckEnabled = enabled
+        prefs.edit().putBoolean(FeedCheckScheduler.KEY_ENABLED, enabled).apply()
+        FeedCheckScheduler.reschedule(appContext)
+        onToast?.invoke(
+            if (enabled) {
+                "自動フィード確認をオンにしました（毎日${feedCheckTimeLabel()}）"
+            } else {
+                "自動フィード確認をオフにしました"
+            }
+        )
+        onChanged?.invoke()
+    }
+
+    /** 自動フィード確認の時刻を設定する（ホームのメニューから）。 */
+    fun setFeedCheckTime(hour: Int, minute: Int) {
+        feedCheckHour = hour.coerceIn(0, 23)
+        feedCheckMinute = minute.coerceIn(0, 59)
+        prefs.edit()
+            .putInt(FeedCheckScheduler.KEY_HOUR, feedCheckHour)
+            .putInt(FeedCheckScheduler.KEY_MINUTE, feedCheckMinute)
+            .apply()
+        FeedCheckScheduler.reschedule(appContext)
+        onToast?.invoke("確認する時間を${feedCheckTimeLabel()}にしました")
+        onChanged?.invoke()
+    }
+
+    fun feedCheckTimeLabel(): String =
+        "%d:%02d".format(feedCheckHour, feedCheckMinute)
+
     /**
      * フィード更新で新しく見つかった新着を、自動ダウンロードの待ちに入れる。
      * 対象はその新着だけ（既にキューに入っていた分や過去のエピソードは
@@ -646,7 +773,7 @@ class AppState(context: Context) :
      * （PlayerController.play がファイルの有無を見て判定する）。
      */
     fun deleteDownload(episode: Episode) {
-        deleteDownloadedFile(episode.id)
+        deleteDownloadedFile(episode.id, force = true)
         reload()
         onToast?.invoke("ダウンロードを削除しました")
         onChanged?.invoke()
@@ -657,7 +784,10 @@ class AppState(context: Context) :
      * 1件分はファイルの削除とDBの更新が1回ずつで軽いため、その場で行う
      * （プロセスが落ちても、フラグと実ファイルが食い違ったままにならない）。
      */
-    private fun deleteDownloadedFile(episodeId: String) {
+    private fun deleteDownloadedFile(episodeId: String, force: Boolean = false) {
+        // お気に入りは再生済みになってもファイルを消さない
+        // （明示的な削除と、ファイルが無い場合の食い違い直しを除く）
+        if (!force && favoriteIds.contains(episodeId)) return
         DownloadFiles.delete(appContext, episodeId)
         downloadedIds.remove(episodeId)
         database.setDownloaded(episodeId, false)
@@ -685,8 +815,9 @@ class AppState(context: Context) :
         when (result) {
             DownloadResult.SUCCESS -> {
                 val fresh = database.loadEpisode(episode.id)
-                if (fresh?.playState == PlayState.PLAYED) {
+                if (fresh?.playState == PlayState.PLAYED && fresh.favorite != true) {
                     // ダウンロード中に再生済みになっていたら、残さず消す
+                    // （お気に入りは残す）
                     deleteDownloadedFile(episode.id)
                 } else {
                     database.setDownloaded(episode.id, true, sizeBytes)
@@ -949,10 +1080,13 @@ class AppState(context: Context) :
         }
     }
 
-    /** 購読中の全フィードを再取得する（起動時と手動更新）。 */
-    fun refreshAllFeeds(notify: Boolean) {
+    /** 購読中の全フィードを再取得する（起動時、手動更新、自動フィード確認）。 */
+    fun refreshAllFeeds(notify: Boolean, onDone: (() -> Unit)? = null) {
         val targets = subscribedShows
-        if (targets.isEmpty() || refreshing) return
+        if (targets.isEmpty() || refreshing) {
+            onDone?.invoke()
+            return
+        }
         refreshing = true
         executor.execute {
             var updated = 0
@@ -988,6 +1122,7 @@ class AppState(context: Context) :
                     )
                 }
                 notifyChanged()
+                onDone?.invoke()
             }
         }
     }
@@ -1090,7 +1225,7 @@ class AppState(context: Context) :
             LeaveAction.REVERT_TO_PLAYED -> {
                 database.savePlayback(episode.id, 0, PlayState.PLAYED, 0)
                 // 再生済みに戻るので、ダウンロードしたファイルも消す
-                downloader.cancel(episode.id)
+                if (!favoriteIds.contains(episode.id)) downloader.cancel(episode.id)
                 deleteDownloadedFile(episode.id)
             }
         }
@@ -1144,7 +1279,7 @@ class AppState(context: Context) :
             DownloadFiles.exists(appContext, fresh.id) ->
                 DownloadFiles.fileFor(appContext, fresh.id).absolutePath
             else -> {
-                deleteDownloadedFile(fresh.id)
+                deleteDownloadedFile(fresh.id, force = true)
                 null
             }
         }
@@ -1437,17 +1572,22 @@ class AppState(context: Context) :
      * Bluetooth接続時の自動再生や、メディアセッションの再生操作で再生を始める。
      * ミニプレイヤーに出ている現在のエピソードをその位置から再生し、
      * 無ければ待ちの先頭、それも無ければライブラリを再生する。
-     * ライブラリは、Bluetooth接続時の自動再生（restartLibraryFromStart）
-     * では記録されている位置ではなく最初から、それ以外の再開操作では
-     * 記録されている位置から再生する。ただし、ライブラリを一時停止中に
-     * 新着が来ていた場合は、Bluetooth接続時も待ちの先頭を先に再生する。
+     * Bluetooth接続時の自動再生（bluetoothAutoPlay）では、現在のエピソードの
+     * 番組より優先順位の高いエピソードがキューの中にある場合、現在のものではなく
+     * キューの先頭を先に再生する（比べるのは番組の優先順位だけ）。
+     * 手動の再生操作とオーディオフォーカス復帰での再開では譲らない。
+     * ライブラリは、Bluetooth接続時の自動再生では記録されている位置ではなく
+     * 最初から、それ以外の再開操作では記録されている位置から再生する。
+     * ただし、ライブラリを一時停止中に新着が来ていた場合は、
+     * Bluetooth接続時も待ちの先頭を先に再生する。
      * どれも無ければ何もしない。再生を始めた（または既に再生中）場合は true。
      */
-    fun playForAutoPlay(restartLibraryFromStart: Boolean = false): Boolean {
+    fun playForAutoPlay(bluetoothAutoPlay: Boolean = false): Boolean {
         if (player.isPlaying) return true
         refreshLibraryFiles()
-        val next = waitingQueue().firstOrNull()?.episode
-        if (restartLibraryFromStart && source == Source.LIBRARY) {
+        val queue = waitingQueue()
+        val next = queue.firstOrNull()?.episode
+        if (bluetoothAutoPlay && source == Source.LIBRARY) {
             val file = libraryCurrentFile
             if (file != null) {
                 if (nextOnLibraryResume(
@@ -1459,6 +1599,23 @@ class AppState(context: Context) :
                 } else {
                     startLibrary(file, 0, leaveEpisode = false)
                 }
+                return true
+            }
+        }
+        if (bluetoothAutoPlay && source == Source.EPISODE) {
+            val current = currentEpisode
+            val currentShow = current?.let { showById(it.showId) }
+            if (current != null && currentShow != null && next != null &&
+                shouldYieldToQueueHeadOnBluetoothAutoPlay(
+                    currentEpisodeId = current.id,
+                    currentPriority = currentShow.priority,
+                    queue = queue,
+                )
+            ) {
+                // 別のエピソードへ移る後始末を通す。キューに入っているものは
+                // 停止位置を保持して待機に戻り、入っていないものは位置を忘れて
+                // 再生前の状態に戻る
+                startEpisode(next, savePrevious = true)
                 return true
             }
         }
@@ -1482,7 +1639,7 @@ class AppState(context: Context) :
                 } else {
                     startLibrary(
                         file,
-                        if (restartLibraryFromStart) {
+                        if (bluetoothAutoPlay) {
                             0
                         } else if (file.uri == libraryCurrentFile?.uri) {
                             libraryPositionSec
@@ -1589,7 +1746,8 @@ class AppState(context: Context) :
         // 続けて待ちの先頭を自動で再生し、待ちが無ければ
         // ライブラリの現在のファイルを最初から再生する（手動再生の後も同じ）。
         // ダウンロードしながら聞いていた場合は中止し、ファイルも消す
-        downloader.cancel(episode.id)
+        // （お気に入りは続けて残す）
+        if (!favoriteIds.contains(episode.id)) downloader.cancel(episode.id)
         database.markPlayed(episode.id, player.durationSec)
         deleteDownloadedFile(episode.id)
         if (isSessionEpisode(episode.id)) {
@@ -1677,6 +1835,10 @@ class AppState(context: Context) :
         private const val SHOW_INITIAL_COUNT = 20
         private const val SHOW_PAGE_SIZE = 50
 
+        /** ホームのエピソード表示件数（最初は30件、「もっと見る」1回分は30件）。 */
+        private const val HOME_INITIAL_COUNT = 30
+        private const val HOME_PAGE_SIZE = 30
+
         private const val KEY_LAST_EPISODE = "last_episode_id"
         private const val KEY_SESSION_EPISODE = "session_episode_id"
         private const val KEY_SESSION_PRE_STATE = "session_pre_play_state"
@@ -1712,6 +1874,7 @@ interface Controller {
     fun showTab(tab: Tab)
     fun openShow(show: Show)
     fun openPlayer()
+    fun openShowPicker(screen: Screen)
     fun pickLibraryFolder()
     fun startAppUpdate()
     fun goBack()

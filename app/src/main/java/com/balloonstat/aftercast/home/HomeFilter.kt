@@ -8,10 +8,10 @@ import com.balloonstat.aftercast.model.Show
 /**
  * ホームの絞り込み（Androidに依存しない純粋なロジック）。
  * ホームのタイトルをタップして開くメニューで
- * 「ホーム（全件）／新着／ダウンロード／キュー」から1つ選ぶ。
+ * 「ホーム（全件）／新着／キュー／ダウンロード／お気に入り」から1つ選ぶ。
  * 絞り込み中はホームのタイトル自体がその名前（title）に変わり、
  * タイトルの左の戻るボタンでも解除できる。
- * 表示上限50件は絞り込んだ結果に対して効く
+ * 表示上限30件は絞り込んだ結果に対して効く
  * （実際の取得は data/Database.kt のSQLで、ここの判定・並びと一致させる）。
  */
 enum class HomeFilter(val title: String) {
@@ -22,11 +22,14 @@ enum class HomeFilter(val title: String) {
      */
     NEW_EPISODES("新着"),
 
+    /** キューに入っているものだけを、キューの順番で表示する。 */
+    QUEUED("キュー"),
+
     /** ダウンロード済みフラグのものだけを表示する。 */
     DOWNLOADED("ダウンロード"),
 
-    /** キューに入っているものだけを、キューの順番で表示する。 */
-    QUEUED("キュー"),
+    /** お気に入りのものだけを表示する。 */
+    FAVORITES("お気に入り"),
 }
 
 /** エピソードが絞り込みに当てはまるか。 */
@@ -34,6 +37,7 @@ fun HomeFilter.matches(episode: Episode): Boolean = when (this) {
     HomeFilter.NEW_EPISODES -> episode.isNew
     HomeFilter.DOWNLOADED -> episode.downloaded
     HomeFilter.QUEUED -> episode.inQueue
+    HomeFilter.FAVORITES -> episode.favorite
 }
 
 /**

@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 決められた時間の自動フィード確認（再起動後の予約し直し） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- ダウンロードフォルダの aftercast.apk からアプリを更新する。
          全ファイルアクセスでダウンロードフォルダを直接見る（選び直し不要） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -54,6 +57,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="subscribe"
+                    android:scheme="aftercast" />
+            </intent-filter>
+
+            <!-- ホームを開くリンク aftercast://open -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="open"
                     android:scheme="aftercast" />
             </intent-filter>
 
@@ -108,6 +121,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+        <!-- 決められた時間の自動フィード確認と、再起動後の予約し直し -->
+        <receiver
+            android:name=".feedcheck.FeedCheckReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="com.balloonstat.aftercast.FEED_CHECK" />
             </intent-filter>
         </receiver>
     </application>

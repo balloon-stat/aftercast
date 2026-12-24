@@ -31,7 +31,7 @@ data class SaveFeedResult(
 }
 
 class Database(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "aftercast.db", null, 4) {
+    SQLiteOpenHelper(context.applicationContext, "aftercast.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -48,7 +48,8 @@ class Database(context: Context) :
                 art_end INTEGER NOT NULL DEFAULT 0,
                 priority TEXT NOT NULL DEFAULT 'NORMAL',
                 subscribed INTEGER NOT NULL DEFAULT 1,
-                updated_at INTEGER NOT NULL DEFAULT 0
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -70,7 +71,8 @@ class Database(context: Context) :
                 downloaded INTEGER NOT NULL DEFAULT 0,
                 is_new INTEGER NOT NULL DEFAULT 0,
                 queue_seq INTEGER NOT NULL DEFAULT 0,
-                download_size INTEGER NOT NULL DEFAULT 0
+                download_size INTEGER NOT NULL DEFAULT 0,
+                favorite INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -128,6 +130,18 @@ class Database(context: Context) :
                 "ALTER TABLE episodes ADD COLUMN download_size INTEGER NOT NULL DEFAULT 0"
             )
         }
+        // 版4→5：番組のアーカイブを追加する。既存の番組はアーカイブ無しから始める。
+        if (oldVersion < 5) {
+            db.execSQL(
+                "ALTER TABLE shows ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+            )
+        }
+        // 版5→6：エピソードのお気に入りを追加する。
+        if (oldVersion < 6) {
+            db.execSQL(
+                "ALTER TABLE episodes ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0"
+            )
+        }
     }
 
     /** 次にキューへ入れるものへ割り当てる連番（既存の最大値+1）。 */
@@ -159,6 +173,7 @@ class Database(context: Context) :
                         priority = runCatching { Priority.valueOf(cursor.getString(9)) }
                             .getOrDefault(Priority.NORMAL),
                         subscribed = cursor.getInt(10) != 0,
+                        archived = cursor.getInt(12) != 0,
                     )
                 )
             }
@@ -175,7 +190,7 @@ class Database(context: Context) :
      */
     fun loadHomeEpisodes(
         filter: HomeFilter? = null,
-        limit: Int = 50,
+        limit: Int = 30,
         excludePlayed: Boolean = false
     ): List<Episode> {
         val filterCondition = when (filter) {
@@ -184,6 +199,7 @@ class Database(context: Context) :
             HomeFilter.NEW_EPISODES -> " AND e.is_new = 1"
             HomeFilter.DOWNLOADED -> " AND e.downloaded = 1"
             HomeFilter.QUEUED -> " AND e.in_queue = 1"
+            HomeFilter.FAVORITES -> " AND e.favorite = 1"
         }
         // 「再生済みを除く」（絞り込みとは別のオン／オフ）。
         // 上限は除いた結果に対して効くよう、WHEREで除いてからLIMITする。
@@ -204,12 +220,38 @@ class Database(context: Context) :
             """
             SELECT e.* FROM episodes e
             JOIN shows s ON s.id = e.show_id
-            WHERE s.subscribed = 1$condition
+            WHERE s.subscribed = 1 AND s.archived = 0$condition
             ORDER BY $order
             LIMIT ?
             """.trimIndent(),
             arrayOf(limit.toString())
         )
+    }
+
+    /** ホーム用エピソードの総数（「もっと見る」の残り件数表示用）。 */
+    fun countHomeEpisodes(
+        filter: HomeFilter? = null,
+        excludePlayed: Boolean = false
+    ): Int {
+        val filterCondition = when (filter) {
+            null -> ""
+            HomeFilter.NEW_EPISODES -> " AND e.is_new = 1"
+            HomeFilter.DOWNLOADED -> " AND e.downloaded = 1"
+            HomeFilter.QUEUED -> " AND e.in_queue = 1"
+            HomeFilter.FAVORITES -> " AND e.favorite = 1"
+        }
+        val condition = filterCondition +
+            if (excludePlayed) " AND e.play_state != 'PLAYED'" else ""
+        return readableDatabase.rawQuery(
+            """
+            SELECT COUNT(*) FROM episodes e
+            JOIN shows s ON s.id = e.show_id
+            WHERE s.subscribed = 1 AND s.archived = 0$condition
+            """.trimIndent(),
+            null
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
     }
 
     /**
@@ -238,7 +280,7 @@ class Database(context: Context) :
             """
             SELECT e.* FROM episodes e
             JOIN shows s ON s.id = e.show_id
-            WHERE s.subscribed = 1 AND e.in_queue = 1 AND e.play_state != 'PLAYED'
+            WHERE s.subscribed = 1 AND s.archived = 0 AND e.in_queue = 1 AND e.play_state != 'PLAYED'
             """.trimIndent(),
             emptyArray()
         )
@@ -266,6 +308,7 @@ class Database(context: Context) :
                         isNew = cursor.getInt(13) != 0,
                         queueSeq = cursor.getLong(14),
                         downloadSize = cursor.getLong(15),
+                        favorite = cursor.getInt(16) != 0,
                     )
                 )
             }
@@ -402,6 +445,14 @@ class Database(context: Context) :
         return SaveFeedResult(mode, newQueuedEpisodes)
     }
 
+    fun setArchived(showId: String, archived: Boolean) {
+        writableDatabase.update(
+            "shows",
+            ContentValues().apply { put("archived", if (archived) 1 else 0) },
+            "id = ?", arrayOf(showId)
+        )
+    }
+
     fun setSubscribed(showId: String, subscribed: Boolean) {
         writableDatabase.update(
             "shows",
@@ -456,6 +507,17 @@ class Database(context: Context) :
     /** ダウンロード済み表示のエピソードのid。 */
     fun loadDownloadedIds(): Set<String> = loadIdsWhere("downloaded = 1")
 
+    /** お気に入りのエピソードのid。 */
+    fun loadFavoriteIds(): Set<String> = loadIdsWhere("favorite = 1")
+
+    fun setFavorite(episodeId: String, favorite: Boolean) {
+        writableDatabase.update(
+            "episodes",
+            ContentValues().apply { put("favorite", if (favorite) 1 else 0) },
+            "id = ?", arrayOf(episodeId)
+        )
+    }
+
     private fun loadIdsWhere(where: String): Set<String> {
         val ids = mutableSetOf<String>()
         readableDatabase.query(
@@ -497,6 +559,51 @@ class Database(context: Context) :
     }
 
     /**
+     * 「聞かない分を再生済みにする」の対象id。
+     * 購読中番組の、キューに入っていない未再生のエピソード
+     * （途中と現在のエピソードとお気に入りは含めない）。
+     */
+    fun loadUnplayedNotQueuedIds(excludeEpisodeId: String?): List<String> {
+        val ids = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            """
+            SELECT e.id FROM episodes e
+            JOIN shows s ON s.id = e.show_id
+            WHERE s.subscribed = 1 AND s.archived = 0
+              AND e.play_state = 'UNPLAYED'
+              AND e.in_queue = 0
+              AND e.favorite = 0
+              AND (? IS NULL OR e.id != ?)
+            """.trimIndent(),
+            arrayOf(excludeEpisodeId, excludeEpisodeId)
+        ).use { cursor ->
+            while (cursor.moveToNext()) ids.add(cursor.getString(0))
+        }
+        return ids
+    }
+
+    /** 指定したエピソードをまとめて再生済みにする（新着でもなくなる）。 */
+    fun markPlayedBulk(episodeIds: List<String>) {
+        if (episodeIds.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("position_sec", 0)
+                put("play_state", PlayState.PLAYED.name)
+                put("in_queue", 0)
+                put("is_new", 0)
+            }
+            episodeIds.forEach { id ->
+                db.update("episodes", values, "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
      * 「すべて既読にする」：購読中番組の新着をすべて既読にする
      * （キューに入っているものも含む。再生中のものは再生開始時点で
      * 既読のはず）。再生状態、停止位置、キュー、ダウンロード済み
@@ -510,7 +617,7 @@ class Database(context: Context) :
                 """
                 SELECT COUNT(*) FROM episodes e
                 JOIN shows s ON s.id = e.show_id
-                WHERE s.subscribed = 1 AND e.is_new = 1
+                WHERE s.subscribed = 1 AND s.archived = 0 AND e.is_new = 1
                 """.trimIndent(),
                 null
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
@@ -520,7 +627,7 @@ class Database(context: Context) :
                     UPDATE episodes
                     SET is_new = 0
                     WHERE is_new = 1
-                      AND show_id IN (SELECT id FROM shows WHERE subscribed = 1)
+                      AND show_id IN (SELECT id FROM shows WHERE subscribed = 1 AND archived = 0)
                     """.trimIndent()
                 )
             }
@@ -614,7 +721,7 @@ class Database(context: Context) :
             SELECT COUNT(*), COALESCE(SUM(e.download_size), 0)
             FROM episodes e
             JOIN shows s ON s.id = e.show_id
-            WHERE s.subscribed = 1 AND e.downloaded = 1
+            WHERE s.subscribed = 1 AND s.archived = 0 AND e.downloaded = 1
             """.trimIndent(),
             null
         ).use { cursor ->
@@ -629,13 +736,16 @@ class Database(context: Context) :
     fun loadEpisodeDownloadStates(): Map<String, Pair<Boolean, Boolean>> {
         val states = mutableMapOf<String, Pair<Boolean, Boolean>>()
         readableDatabase.query(
-            "episodes", arrayOf("id", "downloaded", "play_state"),
+            "episodes", arrayOf("id", "downloaded", "play_state", "favorite"),
             null, null, null, null, null
         ).use { cursor ->
             while (cursor.moveToNext()) {
+                // お気に入りは再生済みでもファイルを消さないため、
+                // 食い違い直しでは再生済みとして扱わない
                 states[cursor.getString(0)] =
                     (cursor.getInt(1) != 0) to
-                        (cursor.getString(2) == PlayState.PLAYED.name)
+                        (cursor.getString(2) == PlayState.PLAYED.name &&
+                            cursor.getInt(3) == 0)
             }
         }
         return states

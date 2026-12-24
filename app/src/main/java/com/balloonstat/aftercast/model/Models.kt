@@ -35,6 +35,7 @@ data class Show(
     val artEnd: Int = 0xFF7BAAF7.toInt(),
     val priority: Priority = Priority.NORMAL,
     val subscribed: Boolean = true,
+    val archived: Boolean = false,
 )
 
 /** エピソード。durationSec / positionSec は秒、publishedAt は epoch ミリ秒。 */
@@ -62,6 +63,8 @@ data class Episode(
     val queueSeq: Long = 0L,
     /** ダウンロードしたファイルの大きさ（バイト）。未ダウンロードは0。 */
     val downloadSize: Long = 0L,
+    /** お気に入り。再生済みになってもダウンロードしたファイルを消さない。 */
+    val favorite: Boolean = false,
 ) {
     val remainingMin: Int
         get() = if (durationSec <= 0) 0 else maxOf(1, (durationSec - positionSec + 59) / 60)

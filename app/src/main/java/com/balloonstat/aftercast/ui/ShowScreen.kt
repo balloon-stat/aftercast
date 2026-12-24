@@ -112,15 +112,20 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
             palette.dp(context, 20), 0
         )
     }
-    val subscribed = state.shows.firstOrNull { it.id == show.id }?.subscribed ?: show.subscribed
+    val currentShow = state.shows.firstOrNull { it.id == show.id } ?: show
+    val subscribed = currentShow.subscribed
+    val archived = currentShow.archived
+    // アーカイブ済みの番組では「購読する」を出し、選ぶと購読して
+    // アーカイブから外れる。あわせて「アーカイブから外す」ボタンも出す。
+    val showAsSubscribed = subscribed && !archived
     val subscribeButton = textView(
         context, palette,
-        if (subscribed) "購読中" else "購読する",
+        if (showAsSubscribed) "購読中" else "購読する",
         15f,
-        if (subscribed) palette.blue else palette.onBlue,
+        if (showAsSubscribed) palette.blue else palette.onBlue,
         bold = true
     ).apply {
-        background = if (subscribed) {
+        background = if (showAsSubscribed) {
             roundedBorder(palette.bg, palette.blue, 22, context, palette)
         } else {
             rounded(palette.blue, 22, context, palette)
@@ -129,11 +134,12 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
         setPadding(0, palette.dp(context, 11), 0, palette.dp(context, 11))
         isClickable = true
         setOnClickListener {
-            if (subscribed) {
+            if (showAsSubscribed) {
                 state.setSubscribed(show, false)
                 controller.toast("購読を解除しました")
             } else {
                 state.setSubscribed(show, true)
+                if (archived) state.setArchived(show, false)
                 controller.toast("購読しました")
             }
             controller.refresh()
@@ -143,6 +149,29 @@ fun showScreen(context: Context, palette: Palette, controller: Controller, show:
         subscribeButton,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     )
+    if (archived) {
+        val unarchiveButton = textView(
+            context, palette,
+            "アーカイブから外す",
+            15f, palette.blue, bold = true
+        ).apply {
+            background = roundedBorder(palette.bg, palette.blue, 22, context, palette)
+            gravity = Gravity.CENTER
+            setPadding(0, palette.dp(context, 11), 0, palette.dp(context, 11))
+            isClickable = true
+            setOnClickListener {
+                state.setArchived(show, false)
+                controller.toast("アーカイブから外しました")
+                controller.refresh()
+            }
+        }
+        actions.addView(
+            unarchiveButton,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = palette.dp(context, 12)
+            }
+        )
+    }
     content.addView(actions)
 
     // 優先順位の設定（最優先／通常／低め）

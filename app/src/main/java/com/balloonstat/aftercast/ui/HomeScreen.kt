@@ -1,5 +1,7 @@
 package com.balloonstat.aftercast.ui
 
+import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.Context
 import android.view.Gravity
 import android.view.MotionEvent
@@ -60,7 +62,7 @@ fun homeScreen(context: Context, palette: Palette, controller: Controller): View
                 )
             }
         ) { anchor ->
-            showCheckablePopupMenu(anchor, palette, homeMenuItems(controller))
+            showCheckablePopupMenu(anchor, palette, homeMenuItems(context, controller))
         }
     )
 
@@ -109,6 +111,37 @@ fun homeScreen(context: Context, palette: Palette, controller: Controller): View
     state.homeEpisodes.forEach { episode ->
         list.addView(homeEpisodeRow(context, palette, controller, episode))
         list.addView(divider(context, palette))
+    }
+    val remaining = state.homeTotalCount - state.homeEpisodes.size
+    if (remaining > 0) {
+        val moreHolder = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, palette.dp(context, 16), 0, palette.dp(context, 4))
+        }
+        moreHolder.addView(
+            textView(
+                context, palette,
+                "もっと見る（残り${remaining}件）",
+                15f, palette.blue, bold = true
+            ).apply {
+                background = roundedBorder(palette.bg, palette.blue, 22, context, palette)
+                gravity = Gravity.CENTER
+                setPadding(
+                    palette.dp(context, 28), palette.dp(context, 11),
+                    palette.dp(context, 28), palette.dp(context, 11)
+                )
+                isClickable = true
+                isFocusable = true
+                contentDescription = "エピソードをもっと見る（残り${remaining}件）"
+                setOnClickListener {
+                    // 同じ画面の再描画なのでスクロール位置は保たれる
+                    state.showMoreHomeEpisodes()
+                    controller.refresh()
+                }
+            }
+        )
+        list.addView(moreHolder)
     }
 
     // 一覧の先頭から下に引っ張るとフィードを更新する（ホームだけ）。
@@ -406,10 +439,11 @@ private fun homeFilterMenuItems(controller: Controller): List<MenuItem> {
 /**
  * ホーム右上メニューの項目。
  * フィードの更新／再生済みを除くのオン／オフ／すべて既読にする／
+ * 聞かない分を再生済みにする／
  * 自動ダウンロードのオン／オフ／アプリの更新、の順で、区切り線で分ける。
  * 絞り込みはタイトルをタップして選ぶ形に移した（homeFilterMenuItems）。
  */
-private fun homeMenuItems(controller: Controller): List<MenuItem> {
+private fun homeMenuItems(context: Context, controller: Controller): List<MenuItem> {
     val state = controller.state
     val items = mutableListOf<MenuItem>()
     items.add(MenuItem("フィードの更新") {
@@ -443,6 +477,26 @@ private fun homeMenuItems(controller: Controller): List<MenuItem> {
         )
         if (done > 0) controller.refresh()
     })
+    items.add(MenuItem("聞かない分を再生済みにする") {
+        val count = state.unplayedNotQueuedCount()
+        if (count == 0) {
+            controller.toast("再生済みにできるエピソードがありません")
+        } else {
+            AlertDialog.Builder(context)
+                .setTitle("聞かない分を再生済みにしますか")
+                .setMessage(
+                    "キューに入っていない未再生のエピソード${count}件を" +
+                        "再生済みにします。ダウンロード済みのファイルは削除されます。"
+                )
+                .setPositiveButton("再生済みにする") { _, _ ->
+                    val done = state.markUnplayedNotQueuedAsPlayed()
+                    controller.toast("${done}件を再生済みにしました")
+                    controller.refresh()
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
+    })
     items.add(
         MenuItem(
             label = "自動ダウンロード",
@@ -453,6 +507,28 @@ private fun homeMenuItems(controller: Controller): List<MenuItem> {
             controller.refresh()
         }
     )
+    items.add(
+        MenuItem(
+            label = "自動フィード確認",
+            checked = state.feedCheckEnabled,
+            checkable = true
+        ) {
+            state.setFeedCheckEnabled(!state.feedCheckEnabled)
+            controller.refresh()
+        }
+    )
+    items.add(MenuItem("確認する時間　${state.feedCheckTimeLabel()}") {
+        TimePickerDialog(
+            context,
+            { _, hour, minute ->
+                state.setFeedCheckTime(hour, minute)
+                controller.refresh()
+            },
+            state.feedCheckHour,
+            state.feedCheckMinute,
+            true
+        ).show()
+    })
     items.add(MenuItem(null))
     items.add(MenuItem("アプリの更新") {
         controller.startAppUpdate()
@@ -567,8 +643,9 @@ fun divider(context: Context, palette: Palette): View = View(context).apply {
  * ホームのエピソード行。
  * 状態はバッジなし：途中は再生ボタンの「残り ○ min」表示だけ（進み具合バーは置かない）、
  * 再生済みは行全体を薄く、新着・未再生はデフォルト表示。
- * カード本体（テキストやアートワーク）を押しても何もしない。
- * 操作はカード内のボタン（再生、キュー、ダウンロード、その他）だけ。
+ * 番組の画像・番組名・日付の表示位置を押すと番組詳細へ移動し、
+ * エピソード名・説明文を押すとエピソード詳細モーダルを表示する。
+ * カード内のボタン（再生、キュー、ダウンロード、その他）は従来どおり効く。
  */
 private fun homeEpisodeRow(
     context: Context,
@@ -588,13 +665,16 @@ private fun homeEpisodeRow(
             palette.dp(context, 20), palette.dp(context, 12)
         )
         alpha = if (played && !isCurrent) 0.55f else 1f
-        // カード本体を押しても何もしない（番組詳細は開かない）
     }
 
     // 番組アートワーク＋番組名＋日付
     val header = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        // 番組の画像・番組名・日付の表示位置で番組詳細へ移動する
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { controller.openShow(show) }
     }
     val shortLabel = show.artLabel.substringBefore("\n")
     header.addView(
@@ -618,8 +698,18 @@ private fun homeEpisodeRow(
 
     // エピソード名と説明
     val title = textView(context, palette, episode.title, 17f, palette.text, medium = true).apply {
+        // 1行に収まらない場合は中間を省略する（「前半…後半」）
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
         setLineSpacing(0f, 1.25f)
         setPadding(0, palette.dp(context, 12), 0, 0)
+        // エピソード名でエピソード詳細モーダルを表示する
+        isClickable = true
+        isFocusable = true
+        setOnClickListener {
+            state.detailEpisodeId = episode.id
+            controller.refresh()
+        }
     }
     row.addView(title)
     // カードの短い表示は素のテキスト（HTMLタグやリンクは出さない）
@@ -630,6 +720,13 @@ private fun homeEpisodeRow(
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, palette.dp(context, 6), 0, 0)
+            // 説明文でエピソード詳細モーダルを表示する
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                state.detailEpisodeId = episode.id
+                controller.refresh()
+            }
         }
         row.addView(description)
     }
@@ -680,7 +777,7 @@ private fun homeEpisodeRow(
  * 時間（または残り時間）つきの再生ボタン（ホームのカードと
  * エピソード詳細モーダルで共通）。
  * カードでは、再生済みは再生マークがチェックマークに変わり、横に再生時間を
- * 表示する無効表示にする（押しても再生しない）。
+ * 表示する。押すと未再生に戻す（再生は始めない）。
  * モーダル（detail = true）では形だけカードに合わせ、再生済みのときは
  * 表記を「最初から再生」にして押すと最初から再生できる。
  * 再生中はモーダルでは「一時停止」と表示する。
@@ -695,7 +792,7 @@ fun playPill(
     val state = controller.state
     val isCurrent = state.isCurrentEpisode(episode)
     val playingThis = isCurrent && state.isPlaying
-    // カードの再生済みは無効表示。ただし再生中・読み込み中（再生開始で
+    // カードの再生済みはチェック表示で、押すと未再生に戻す。ただし再生中・読み込み中（再生開始で
     // 未再生に戻るため通常は競合しない）は再生ボタンのままにする。
     // モーダルでは再生済みでも押せる（最初から再生）。
     val played = !detail && episode.playState == PlayState.PLAYED &&
@@ -714,16 +811,19 @@ fun playPill(
             palette.dp(context, 15), palette.dp(context, 11),
             palette.dp(context, 17), palette.dp(context, 11)
         )
-        isClickable = !played
-        isFocusable = !played
-        isEnabled = !played
+        isClickable = true
+        isFocusable = true
         contentDescription = when {
-            played -> "${episode.title}は再生済み"
+            played -> "${episode.title}を未再生に戻す"
             playedInDetail -> "${episode.title}を最初から再生"
             else -> "${episode.title}を${if (playingThis) "一時停止" else "再生"}"
         }
-        if (!played) {
-            setOnClickListener {
+        setOnClickListener {
+            if (played) {
+                // 未再生に戻すだけ（再生は始めない）
+                state.markUnplayed(episode)
+                controller.refresh()
+            } else {
                 // 画面更新は再生側の状態変化通知で行われる
                 state.toggleEpisode(episode)
             }
@@ -837,5 +937,15 @@ fun episodeMenuItems(
         })
         DownloadMenuItem.NONE -> Unit
     }
+    items.add(
+        (if (state.favoriteIds.contains(episode.id)) {
+            "お気に入りから外す"
+        } else {
+            "お気に入り"
+        }) to {
+            state.toggleFavorite(episode)
+            controller.refresh()
+        }
+    )
     return items
 }

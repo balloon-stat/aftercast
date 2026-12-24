@@ -2,6 +2,7 @@ package com.balloonstat.aftercast.queue
 
 import com.balloonstat.aftercast.model.Episode
 import com.balloonstat.aftercast.model.PlayState
+import com.balloonstat.aftercast.model.Priority
 import com.balloonstat.aftercast.model.Show
 
 /**
@@ -39,6 +40,26 @@ fun waitingQueue(episodes: List<Episode>, shows: List<Show>): List<QueueItem> {
                 .thenBy { it.episode.queueSeq }
                 .thenBy { it.episode.id }
         )
+}
+
+/**
+ * Bluetooth接続での自動再生で、再開しようとしているエピソードではなく
+ * キューの先頭を先に再生するかどうか。
+ *
+ * 比べるのは番組の優先順位だけ（最優先→通常→低めの順に高い）。
+ * キューの中にある他のすべてのエピソード（自分自身を除く）の中に、
+ * 現在のエピソードの番組より優先順位の高いものがあれば譲る。
+ * キューに入れた順は比べないため、同じ優先順位のものが前にあっても譲らない。
+ * 譲る場合に再生するのはキューの先頭で、優先順位の高いものが
+ * 先頭に来る並び（waitingQueue）になっている。
+ */
+fun shouldYieldToQueueHeadOnBluetoothAutoPlay(
+    currentEpisodeId: String,
+    currentPriority: Priority,
+    queue: List<QueueItem>,
+): Boolean = queue.any { item ->
+    item.episode.id != currentEpisodeId &&
+        item.show.priority.ordinal < currentPriority.ordinal
 }
 
 /** フィードを保存する場面の区別（新規エピソードの扱いが変わる）。 */

@@ -13,6 +13,15 @@ package com.balloonstat.aftercast.link
  * Androidに依存しないのでJVMで単体検証できる。
  */
 
+/** ホームを開くリンク（aftercast://open）かどうか。 */
+fun isOpenLink(link: String): Boolean {
+    val value = link.trim()
+    if (!value.startsWith("aftercast://", ignoreCase = true)) return false
+    val rest = value.substring("aftercast://".length)
+    val host = rest.takeWhile { it != '?' && it != '/' && it != '#' }
+    return host.equals("open", ignoreCase = true)
+}
+
 /** aftercast専用の購読リンクを作る（RSSのURLはURLエンコードする）。 */
 fun subscribeLinkFor(feedUrl: String): String =
     "aftercast://subscribe?url=" + percentEncode(feedUrl)

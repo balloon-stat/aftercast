@@ -121,7 +121,7 @@ class PlaybackService : Service() {
         when (intent?.action) {
             ACTION_UPDATE -> update()
             ACTION_AUTO_PLAY -> {
-                if (state.playForAutoPlay(restartLibraryFromStart = true)) {
+                if (state.playForAutoPlay(bluetoothAutoPlay = true)) {
                     update()
                 } else {
                     // 再生するものが無ければ通知を出さずに終わる
@@ -222,7 +222,7 @@ class PlaybackService : Service() {
         }
         if (DeviceConnectionWatcher.hasBluetoothAudioOutput(this)) {
             autoPlayWaitScheduled = false
-            if (state.playForAutoPlay(restartLibraryFromStart = true)) {
+            if (state.playForAutoPlay(bluetoothAutoPlay = true)) {
                 update()
             } else if (!wasActive) {
                 shutdown()
@@ -268,42 +268,29 @@ class PlaybackService : Service() {
     /** 通知とメディアセッションを現在の再生状態に合わせる。 */
     private fun update() {
         if (shuttingDown || !::state.isInitialized) return
-        when (notificationMode(state.hasCurrent, state.isPlaying)) {
+        when (notificationMode(state.hasCurrent)) {
             NotificationMode.HIDDEN -> {
                 // 再生するものが無ければ通知もサービスも残さない
                 if (foreground || session.isActive) shutdown()
                 return
             }
             NotificationMode.FOREGROUND -> {
-                if (!focusController.requestFocus()) {
-                    // 電話中などでフォーカスを取得できない間は止めておき、
-                    // 許可が下りたら自動で始める
-                    state.pausePlayback()
-                    showDismissibleNotification()
-                    return
+                if (state.isPlaying) {
+                    if (!focusController.requestFocus()) {
+                        // 電話中などでフォーカスを取得できない間は止めておき、
+                        // 許可が下りたら自動で始める
+                        state.pausePlayback()
+                    }
+                } else if (!focusController.resumeOnGain) {
+                    // 一時停止中はフォーカスを保持しない（一時的な割り込みで
+                    // 止めている間は、戻ったら再開するため保持し続ける）
+                    focusController.abandonFocus()
                 }
+                // 一時停止中もフォアグラウンドサービスのまま残す
                 updateSession()
                 startForegroundWith(buildNotification())
             }
-            NotificationMode.DISMISSIBLE -> {
-                // 一時的な割り込みで止めている間はフォーカスを保持し続け、
-                // 戻ったら再開する。ユーザーが止めた場合は解放する。
-                if (!focusController.resumeOnGain) focusController.abandonFocus()
-                showDismissibleNotification()
-            }
         }
-    }
-
-    /** 一時停止中の通知（スワイプで消せる形）を出す。 */
-    private fun showDismissibleNotification() {
-        updateSession()
-        if (foreground) {
-            stopForeground(STOP_FOREGROUND_DETACH)
-            foreground = false
-        }
-        val manager =
-            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(MediaNotification.NOTIFICATION_ID, buildNotification())
     }
 
     private fun startForegroundWith(notification: android.app.Notification) {
@@ -586,7 +573,7 @@ class PlaybackService : Service() {
             } catch (e: Exception) {
                 // 起動が制限された場合は直接再生を試みる
                 if (AppState.get(context).playForAutoPlay(
-                        restartLibraryFromStart = true
+                        bluetoothAutoPlay = true
                     )
                 ) ensureRunning(context)
             }
