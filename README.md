@@ -47,9 +47,9 @@
   決められた時間に1日1回フィードを確認する自動フィード確認もあります。
 - **説明文の表示**：番組とエピソードの説明文は、段落や字下げ、リンクを保って表示します。
 
-詳しい仕様は `design/README.md`、開発の経緯は `PLAN.md` にまとめています。
+現在の仕様は `design/README.md`、開発の進め方は `DEVELOPMENT.md` にまとめています。
 
-## 入手と更新
+## アプリの更新
 
 APKは固定名 `aftercast.apk` で渡し、ダウンロードフォルダに置いた後、
 ホームのメニューの「アプリの更新」から更新します。
@@ -69,23 +69,6 @@ APKは固定名 `aftercast.apk` で渡し、ダウンロードフォルダに置
 署名鍵 `aftercast.keystore` はプロジェクト直下に置きますが、Gitには入れません
 （同じ鍵で上書きインストールするため）。
 
-## ファイルの構成
-
-- `app/src/main/java/com/balloonstat/aftercast/MainActivity.kt`：画面切り替えの本体
-- `app/src/main/java/com/balloonstat/aftercast/model/`：番組・エピソードなどの型
-- `app/src/main/java/com/balloonstat/aftercast/data/`：RSS取得・解析、SQLite保存、アートワークのキャッシュ
-- `app/src/main/java/com/balloonstat/aftercast/player/`：エピソードとライブラリファイルの再生（MediaPlayer）
-- `app/src/main/java/com/balloonstat/aftercast/playback/`：バックグラウンド再生のサービス、通知、メディアセッション、オーディオフォーカス、Bluetooth機器の接続監視と判定
-- `app/src/main/java/com/balloonstat/aftercast/queue/`：優先度つきキューの順序と新規エピソードの扱いの判定
-- `app/src/main/java/com/balloonstat/aftercast/library/`：ライブラリのフォルダ読み取りと、次に再生するものの判定
-- `app/src/main/java/com/balloonstat/aftercast/link/`：購読リンクと共有文章の解釈
-- `app/src/main/java/com/balloonstat/aftercast/home/`：ホームの絞り込みと下スワイプ更新の判定
-- `app/src/main/java/com/balloonstat/aftercast/feedcheck/`：決められた時間の自動フィード確認の予約と受け取り
-- `app/src/main/java/com/balloonstat/aftercast/download/`：エピソードのダウンロード本体、保存場所、進み具合の通知と判定
-- `app/src/main/java/com/balloonstat/aftercast/update/`：ダウンロードフォルダのAPKからのアプリ更新と判定
-- `app/src/main/java/com/balloonstat/aftercast/ui/`：各画面と共通部品
-- `app/src/main/res/`：アイコン、テーマ、文字列
-- `design/`：画面デザインと仕様の記録
 
 ## ライセンス
 
